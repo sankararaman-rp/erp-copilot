@@ -1,0 +1,9693 @@
+/* ERP Consultant Copilot – browser app.
+   Sections: constants & helpers, seed data, retrieval engine, views, chat engine,
+   roles & admin console, SQL database chat, server API integration. */
+(function () {
+  'use strict';
+
+  /* =================== Constants =================== */
+  const STORE = 'erp-copilot-v2',
+    SESSION_KEY = 'erp-copilot-session';
+  const DEMO = { email: 'consultant@demo.com', password: 'Test@123' };
+  const SOURCES = ['Zoho Books', 'QuickBooks Online', 'Tally ERP', 'Xero', 'SAP Business One'];
+  const TARGETS = ['NetSuite', 'Microsoft Dynamics 365', 'Sage Intacct'];
+  const COLORS = [
+    { id: 'cyan', hex: '#22b8a0', label: 'Teal' },
+    { id: 'violet', hex: '#8b7cff', label: 'Violet' },
+    { id: 'lime', hex: '#7cb83a', label: 'Lime' },
+    { id: 'amber', hex: '#e89a2c', label: 'Amber' },
+    { id: 'rose', hex: '#e8608a', label: 'Rose' },
+    { id: 'sky', hex: '#4a9eff', label: 'Sky' },
+  ];
+  const ACCENTS = [
+    { id: 'cyan', hex: '#3ee6c4', label: 'Teal' },
+    { id: 'violet', hex: '#a594ff', label: 'Violet' },
+    { id: 'lime', hex: '#b6f15a', label: 'Lime' },
+    { id: 'amber', hex: '#ffbd59', label: 'Amber' },
+    { id: 'rose', hex: '#ff7aa2', label: 'Rose' },
+  ];
+  const ALLOWED_EXT = ['txt', 'csv', 'md', 'json'];
+  const MAX_FILE = 1024 * 1024,
+    MAX_MSG = 2000,
+    MAX_DOCS = 25;
+  const PROMPT_CATS = ['Mapping', 'Process', 'Reporting', 'Testing'];
+  const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const COMMANDS = [
+    { cmd: '/summarize', args: '<document>', desc: 'Summarize a document' },
+    { cmd: '/map', args: '<account name>', desc: 'Suggest a target account' },
+    { cmd: '/health', args: '[document]', desc: 'Check a mapping file for gaps' },
+    { cmd: '/checklist', args: '<document>', desc: 'Turn an SOP into a checklist' },
+    { cmd: '/docs', args: '', desc: 'List documents in scope' },
+    { cmd: '/sql', args: '<query>', desc: 'Query the company database (Chat mode)' },
+    { cmd: '/tables', args: '', desc: 'List database tables (Chat mode)' },
+    { cmd: '/schema', args: '<table>', desc: 'Show a table’s columns (Chat mode)' },
+    { cmd: '/help', args: '', desc: 'Show what I can do' },
+    { cmd: '/clear', args: '', desc: 'Start a new chat' },
+  ];
+  const STOP = new Set(
+    'a an the is are was were be been to of and or in on for with how what whats which who whom does do did this that these those client clients our we it its as by at from me my i you your can could please tell about there here should would will any all show give'.split(
+      ' ',
+    ),
+  );
+  const DAY = 864e5;
+
+  /* =================== Helpers =================== */
+  const $ = (s) => document.querySelector(s);
+  const uid = (p) => p + Math.random().toString(36).slice(2, 9);
+  const esc = (s) =>
+    String(s == null ? '' : s).replace(
+      /[&<>"']/g,
+      (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+    );
+  const plural = (n, w, p) => n + ' ' + (n === 1 ? w : p || w + 's');
+  const now = () => Date.now();
+  const extOf = (n) => {
+    const i = String(n).lastIndexOf('.');
+    return i < 0 ? '' : n.slice(i + 1).toLowerCase();
+  };
+  const fmtSize = (b) =>
+    b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(1) + ' KB' : (b / 1048576).toFixed(2) + ' MB';
+  const fmtDate = (t) =>
+    new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  function fmtAgo(t) {
+    const d = now() - t;
+    if (d < 6e4) return 'Just now';
+    if (d < 36e5) return Math.floor(d / 6e4) + ' min ago';
+    if (d < DAY) return Math.floor(d / 36e5) + ' h ago';
+    if (d < 7 * DAY) return Math.floor(d / DAY) + ' d ago';
+    return new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  }
+  const initials = (s) =>
+    String(s || '?')
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => w[0].toUpperCase())
+      .join('') || '?';
+  const colorHex = (id) => (COLORS.find((c) => c.id === id) || COLORS[0]).hex;
+  const clip = (s, n) => {
+    s = String(s || '');
+    return s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s;
+  };
+
+  const IC = {
+    plus: 'M12 5v14M5 12h14',
+    search: 'M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM20 20l-4-4',
+    sidebar: 'M4 5h16v14H4zM9 5v14',
+    left: 'M15 6l-6 6 6 6',
+    right: 'M9 6l6 6-6 6',
+    chev: 'M6 9l6 6 6-6',
+    bot: 'M8 9h8a3 3 0 0 1 3 3v4a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3v-4a3 3 0 0 1 3-3zM12 5v4M9.5 14v.5M14.5 14v.5',
+    book: 'M5 4h10a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h10',
+    spark:
+      'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.7 1.8L21.5 18.5l-1.8.7L19 21l-.7-1.8L16.5 18.5l1.8-.7z',
+    clock: 'M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 7v5l3 2',
+    library: 'M5 4h4v16H5zM10 4h4v16h-4zM15.5 5l3.8 1-3.5 14-3.8-1',
+    sliders: 'M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4',
+    filter: 'M4 6h16M7 12h10M10 18h4',
+    mic: 'M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5 11a7 7 0 0 0 14 0M12 18v3',
+    up: 'M12 19V5M6 11l6-6 6 6',
+    down: 'M12 5v14M6 13l6 6 6-6',
+    stop: 'M7 7h10v10H7z',
+    copy: 'M9 9h10v10H9zM5 15V5h10',
+    refresh: 'M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6',
+    speaker: 'M5 10h3l4-4v12l-4-4H5zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11',
+    thumb: 'M7 11v9H4v-9zM7 11l4-7a2 2 0 0 1 2 2v4h5a2 2 0 0 1 2 2.3l-1.2 6A2 2 0 0 1 16.8 20H7',
+    edit: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4',
+    trash: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13',
+    x: 'M6 6l12 12M18 6L6 18',
+    upload: 'M12 16V4M7 9l5-5 5 5M5 20h14',
+    file: 'M7 3h7l5 5v13H7zM14 3v5h5',
+    sun: 'M12 8a4 4 0 1 0 0 8a4 4 0 0 0 0-8zM12 2v2M12 20v2M4 12H2M22 12h-2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5',
+    moon: 'M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10z',
+    ghost: 'M6 20V10a6 6 0 0 1 12 0v10l-2-1.5L14 20l-2-1.5L10 20l-2-1.5zM10 11v.5M14 11v.5',
+    download: 'M12 4v12M7 11l5 5 5-5M5 20h14',
+    check: 'M5 12l4 4 10-10',
+    star: 'M12 4l2.4 5 5.6.6-4.2 3.8 1.2 5.6L12 16.2 7 19l1.2-5.6L4 9.6 9.6 9z',
+    more: 'M6 12h.01M12 12h.01M18 12h.01',
+    logout: 'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10',
+    wand: 'M4 20L15 9M13 4v2M18 9h2M16.5 5.5l1-1M18 13l1 1M12 7l2 2',
+    swap: 'M4 7h12M12 3l4 4-4 4M20 17H8M12 13l-4 4 4 4',
+    shield: 'M12 3l7 3v6c0 4-3 7.5-7 9-4-1.5-7-5-7-9V6zM9 12l2 2 4-4',
+    list: 'M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2',
+    chart: 'M4 20V10M10 20V4M16 20v-7M2 20h20',
+    keyboard: 'M3 7h18v10H3zM7 11v.5M11 11v.5M15 11v.5M8 14h8',
+    globe: 'M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18',
+    arrow: 'M5 12h14M13 6l6 6-6 6',
+    doc: 'M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6',
+    duplicate: 'M8 8h11v11H8zM5 16V5h11',
+    user: 'M12 4a4 4 0 1 0 0 8a4 4 0 0 0 0-8zM4 20a8 8 0 0 1 16 0',
+    info: 'M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 11v5M12 8v.5',
+    play: 'M8 5l11 7-11 7z',
+    pause: 'M8 5v14M16 5v14',
+  };
+  function icon(n, cls) {
+    return (
+      '<svg class="ic ' +
+      (cls || '') +
+      '" viewBox="0 0 24 24" aria-hidden="true"><path class="' +
+      (n === 'star' ? 'fillable' : '') +
+      '" d="' +
+      IC[n] +
+      '"/></svg>'
+    );
+  }
+  let logoN = 0;
+  function logoSvg(cls) {
+    const id = 'lg' + ++logoN;
+    return (
+      '<svg class="' +
+      (cls || '') +
+      '" viewBox="0 0 40 40" aria-hidden="true"><defs><linearGradient id="' +
+      id +
+      '" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style="stop-color:var(--accent)"/><stop offset="1" style="stop-color:var(--accent-2)"/></linearGradient></defs><path class="outline" d="M20 3l14.7 8.5v17L20 37 5.3 28.5v-17z" fill="none" stroke="url(#' +
+      id +
+      ')" stroke-width="2.6" stroke-linejoin="round"/><path d="M20 10.5v5M28.2 24.8l-4.3-2.5M11.8 24.8l4.3-2.5" stroke="url(#' +
+      id +
+      ')" stroke-width="2.2" stroke-linecap="round"/><circle cx="20" cy="20" r="4.6" fill="url(#' +
+      id +
+      ')"/></svg>'
+    );
+  }
+  function avatar(a, size) {
+    return (
+      '<span class="avatar ' +
+      (size || '') +
+      '" style="--c:' +
+      colorHex(a && a.color) +
+      '" aria-hidden="true">' +
+      esc(initials(a ? a.client : '?')) +
+      '</span>'
+    );
+  }
+
+  /* Markdown-lite renderer (input is escaped first) */
+  function md(src) {
+    const inline = (s) =>
+      esc(s)
+        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+        .replace(/`([^`]+)`/g, '<code>$1</code>')
+        .replace(/\[([^\]\n]+?\.(?:csv|md|txt|json))\]/g, '<span class="cite-inline">$1</span>');
+    const lines = String(src || '').split('\n');
+    let out = '',
+      list = false,
+      table = [];
+    const closeList = () => {
+      if (list) {
+        out += '</ul>';
+        list = false;
+      }
+    };
+    const flush = () => {
+      if (!table.length) return;
+      const rows = table
+        .filter((r) => !/^\|[\s:\-|]+\|?$/.test(r))
+        .map((r) =>
+          r
+            .replace(/^\||\|$/g, '')
+            .split('|')
+            .map((c) => c.trim()),
+        );
+      if (rows.length) {
+        out +=
+          '<table><thead><tr>' +
+          rows[0].map((c) => '<th>' + inline(c) + '</th>').join('') +
+          '</tr></thead><tbody>' +
+          rows
+            .slice(1)
+            .map((r) => '<tr>' + r.map((c) => '<td>' + inline(c) + '</td>').join('') + '</tr>')
+            .join('') +
+          '</tbody></table>';
+      }
+      table = [];
+    };
+    for (const raw of lines) {
+      const line = raw.trimEnd();
+      if (line.trim().startsWith('|')) {
+        closeList();
+        table.push(line.trim());
+        continue;
+      }
+      flush();
+      const li = line.match(/^\s*(?:[-*•]|\d+\.)\s+(.*)$/);
+      if (li) {
+        if (!list) {
+          out += '<ul>';
+          list = true;
+        }
+        out += '<li>' + inline(li[1]) + '</li>';
+        continue;
+      }
+      closeList();
+      if (!line.trim()) continue;
+      const h = line.match(/^#{1,4}\s+(.*)$/);
+      out += h ? '<p class="md-h">' + inline(h[1]) + '</p>' : '<p>' + inline(line) + '</p>';
+    }
+    closeList();
+    flush();
+    return out;
+  }
+  const plain = (s) =>
+    String(s || '')
+      .replace(/\*\*|`/g, '')
+      .replace(/^\|.*$/gm, '')
+      .replace(/^\s*[-*]\s+/gm, '• ');
+
+  /* =================== Seed data =================== */
+  function defaultSettings() {
+    return {
+      theme: 'system',
+      accent: 'cyan',
+      font: 'md',
+      reduceMotion: false,
+      enterToSend: true,
+      streamSpeed: 'normal',
+      defaultModel: 'local',
+      effort: 'medium',
+      showCitations: true,
+      showGrounding: true,
+      displayName: 'Demo Consultant',
+      org: 'Demo Org',
+      sidebarCollapsed: false,
+      sections: { pinned: true, chats: true },
+    };
+  }
+  function seedAgents() {
+    const t = now();
+    return [
+      {
+        id: 'acme',
+        name: 'Acme Manufacturing Copilot',
+        client: 'Acme Manufacturing',
+        source: 'Zoho Books',
+        target: 'NetSuite',
+        color: 'cyan',
+        description: 'US parent with an India subsidiary; intercompany, GST and vendor bill approvals.',
+        instructions:
+          'Answer only from Acme project documents. Mention the subsidiary when an answer differs between US Parent and India Sub. Quote account numbers and tax codes exactly.',
+        tone: 'concise',
+        creativity: 20,
+        kbOnly: true,
+        citations: true,
+        followups: true,
+        pinned: true,
+        createdAt: t - 5 * DAY,
+        starters: [
+          'How does this client handle intercompany transfers?',
+          'What’s the mapping for Zoho tax codes to NetSuite?',
+          'Who approves vendor bills above 50,000 USD?',
+          'Which NetSuite account is used for petty cash?',
+        ],
+      },
+      {
+        id: 'globex',
+        name: 'Globex Retail Copilot',
+        client: 'Globex Retail',
+        source: 'QuickBooks Online',
+        target: 'NetSuite',
+        color: 'violet',
+        description: 'Customer and item master data migration for a retail chain.',
+        instructions: 'Focus on customer and item master data. List every transform rule that applies to a field.',
+        tone: 'detailed',
+        creativity: 35,
+        kbOnly: true,
+        citations: true,
+        followups: true,
+        pinned: false,
+        createdAt: t - 3 * DAY,
+        starters: [
+          'How is Customer Type mapped?',
+          'What happens to the Display Name field?',
+          'How are billing addresses migrated?',
+        ],
+      },
+      {
+        id: 'initech',
+        name: 'Initech Services Copilot',
+        client: 'Initech Services',
+        source: 'Tally ERP',
+        target: 'NetSuite',
+        color: 'amber',
+        description: 'Professional services firm, discovery phase. No documents yet.',
+        instructions: 'Answer from Initech documents once they are uploaded. Say clearly when nothing is available.',
+        tone: 'concise',
+        creativity: 20,
+        kbOnly: true,
+        citations: true,
+        followups: true,
+        pinned: false,
+        createdAt: t - 1 * DAY,
+        starters: ['What does the chart of accounts look like?', 'Summarize the approval process'],
+      },
+    ];
+  }
+  function mkDoc(agentId, name, content, days) {
+    return {
+      id: uid('d'),
+      agentId,
+      name,
+      type: extOf(name),
+      size: new Blob([content]).size,
+      content,
+      uploadedAt: now() - days * DAY,
+    };
+  }
+  function seedDocs() {
+    return [
+      mkDoc(
+        'acme',
+        'chart_of_accounts_mapping.csv',
+        `Zoho Account,Zoho Type,NetSuite Account,NetSuite Type,Subsidiary
+Petty Cash,Cash,10100 Petty Cash,Bank,US Parent
+Business Bank Account,Bank,10200 Operating Bank - Chase,Bank,US Parent
+HDFC Current Account,Bank,10300 HDFC Current,Bank,India Sub
+Accounts Receivable,Accounts Receivable,11000 Accounts Receivable,Accounts Receivable,All
+Inventory Asset,Stock,12000 Inventory,Other Current Asset,All
+Due from India Subsidiary,Other Current Asset,13100 Intercompany Receivable,Other Current Asset,US Parent
+Due to US Parent,Other Current Liability,21100 Intercompany Payable,Other Current Liability,India Sub
+Accounts Payable,Accounts Payable,20000 Accounts Payable,Accounts Payable,All
+GST Payable,Other Current Liability,22100 GST Payable,Other Current Liability,India Sub
+Sales,Income,40000 Product Revenue,Income,All
+Cost of Goods Sold,Cost of Goods Sold,50000 COGS,Cost of Goods Sold,All
+Exchange Gain or Loss,Other Expense,79000 Realized FX Gain/Loss,Other Expense,All`,
+        5,
+      ),
+      mkDoc(
+        'acme',
+        'tax_code_mapping.csv',
+        `Zoho Tax,Rate,NetSuite Tax Code,Nexus,Notes
+GST18,18%,IN GST 18% (CGST 9% + SGST 9%),India,Intra-state supplies
+IGST18,18%,IN IGST 18%,India,Inter-state supplies
+GST12,12%,IN GST 12% (CGST 6% + SGST 6%),India,Intra-state supplies
+GST5,5%,IN GST 5%,India,Food and packaging items
+Zero Rated,0%,IN Zero Rated Export,India,Exports under LUT
+CA Sales Tax,7.25%,CA State Tax Group,United States,Avalara calculates local rates after go-live
+Exempt,0%,Not Taxable,United States,Resale certificate on file`,
+        5,
+      ),
+      mkDoc(
+        'acme',
+        'item_mapping.csv',
+        `Zoho Item,Zoho SKU,NetSuite Item,NetSuite Type
+Steel Bracket A,SB-100,Steel Bracket A,Inventory Item
+Steel Bracket B,SB-200,,Inventory Item
+Hex Bolt M8,HB-008,Hex Bolt M8,Inventory Item
+Hex Bolt M8,HB-008,Hex Bolt M8 Zinc,Inventory Item
+Installation Service,SRV-01,Installation Service,Service Item
+Freight Charges,,Freight,Other Charge Item`,
+        4,
+      ),
+      mkDoc(
+        'acme',
+        'intercompany_process_sop.md',
+        `# Intercompany Transfers SOP
+Intercompany transfers between US Parent and India Sub are recorded using NetSuite Intercompany Transfer Orders, not manual journal entries.
+
+## Transfer pricing
+Transfer pricing is cost plus 8 percent. The finance controller reviews the markup every quarter.
+
+## Elimination
+Intercompany receivable 13100 and intercompany payable 21100 are eliminated at month end using the Intercompany Elimination process in NetSuite OneWorld.
+
+## Currency
+Intercompany transfers are invoiced in USD. India Sub revalues open intercompany balances in INR at month end using the RBI reference rate.
+
+## Approval
+Intercompany transfers above 25,000 USD need CFO approval before the transfer order is fulfilled.`,
+        4,
+      ),
+      mkDoc(
+        'acme',
+        'vendor_bill_approval_sop.txt',
+        `Vendor Bill Approval Process
+
+Vendor bills under 5,000 USD are approved by the AP manager.
+
+Vendor bills between 5,000 and 50,000 USD need approval from the finance controller.
+
+Vendor bills above 50,000 USD require CFO approval and a matched purchase order.
+
+Three-way match: purchase order, item receipt and vendor bill must match within a 2 percent tolerance.
+
+Open bills migrated from Zoho are imported with status Pending Approval and re-routed through the NetSuite approval workflow.`,
+        3,
+      ),
+      mkDoc(
+        'globex',
+        'customer_field_mapping.csv',
+        `QBO Field,NetSuite Field,Transform
+Display Name,Company Name,Trim to 83 characters
+Customer Type,Category,Map Retail to Retail Customer and Wholesale to Wholesale Customer
+Terms,Terms,Net 30 maps to Net 30; Due on receipt maps to Due on Receipt
+Tax Resale No,Resale Number,Copy as is
+Billing Address,Default Billing Address,Split street into Address 1 and Address 2
+Email,Email,Lowercase and validate format`,
+        2,
+      ),
+    ];
+  }
+  function seedPrompts() {
+    const t = now();
+    return [
+      {
+        id: uid('p'),
+        title: 'Account mapping lookup',
+        category: 'Mapping',
+        text: 'Which NetSuite account should the Zoho account “Business Bank Account” map to, and for which subsidiary?',
+        createdAt: t - 4 * DAY,
+      },
+      {
+        id: uid('p'),
+        title: 'Approval limits summary',
+        category: 'Process',
+        text: 'Summarize every approval limit in the knowledge base as a list, with the approver for each amount band.',
+        createdAt: t - 3 * DAY,
+      },
+      {
+        id: uid('p'),
+        title: 'Tax code cross-check',
+        category: 'Mapping',
+        text: 'List all Zoho tax codes and their NetSuite tax codes, and flag any with a 0% rate.',
+        createdAt: t - 2 * DAY,
+      },
+      {
+        id: uid('p'),
+        title: 'Weekly status digest',
+        category: 'Reporting',
+        text: 'What open items, gaps or pending decisions does the knowledge base mention?',
+        createdAt: t - 2 * DAY,
+      },
+      {
+        id: uid('p'),
+        title: 'UAT scenario ideas',
+        category: 'Testing',
+        text: 'Suggest user acceptance test scenarios for the intercompany transfer process.',
+        createdAt: t - DAY,
+      },
+    ];
+  }
+  function seedSchedules() {
+    return [
+      {
+        id: uid('s'),
+        agentId: 'acme',
+        question: 'Summarize every approval limit with its approver.',
+        frequency: 'weekly',
+        day: 1,
+        dom: 1,
+        time: '09:00',
+        enabled: true,
+        lastRun: null,
+        createdAt: now() - 2 * DAY,
+      },
+      {
+        id: uid('s'),
+        agentId: 'globex',
+        question: 'Which customer fields need a transform?',
+        frequency: 'daily',
+        day: 1,
+        dom: 1,
+        time: '08:30',
+        enabled: false,
+        lastRun: null,
+        createdAt: now() - DAY,
+      },
+    ];
+  }
+  function freshState() {
+    return {
+      v: 2,
+      settings: defaultSettings(),
+      agents: seedAgents(),
+      docs: seedDocs(),
+      chats: [],
+      prompts: seedPrompts(),
+      schedules: seedSchedules(),
+      checklists: {},
+      usage: { questions: 0, liveCalls: 0 },
+    };
+  }
+
+  /* =================== Storage =================== */
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORE);
+      if (raw) {
+        const s = JSON.parse(raw);
+        if (s && s.v === 2 && Array.isArray(s.agents) && Array.isArray(s.docs) && Array.isArray(s.chats)) return s;
+      }
+    } catch (e) {}
+    return null;
+  }
+  function loadSession() {
+    try {
+      const a = localStorage.getItem(SESSION_KEY);
+      if (a) return JSON.parse(a);
+    } catch (e) {}
+    try {
+      const b = sessionStorage.getItem(SESSION_KEY);
+      if (b) return JSON.parse(b);
+    } catch (e) {}
+    return null;
+  }
+  function saveSession() {
+    try {
+      localStorage.removeItem(SESSION_KEY);
+      sessionStorage.removeItem(SESSION_KEY);
+      if (session) (session.remember ? localStorage : sessionStorage).setItem(SESSION_KEY, JSON.stringify(session));
+    } catch (e) {}
+  }
+  let storageWarned = false;
+  function save() {
+    try {
+      const copy = Object.assign({}, state, { chats: state.chats.filter((c) => !c.temp) });
+      localStorage.setItem(STORE, JSON.stringify(copy));
+    } catch (e) {
+      if (!storageWarned) {
+        storageWarned = true;
+        toast('Browser storage is full or blocked, so changes won’t survive a reload.', 'error');
+      }
+    }
+  }
+  function storageBytes() {
+    try {
+      return new Blob([localStorage.getItem(STORE) || '']).size;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  let state = loadState();
+  let isFresh = false;
+  if (!state) {
+    state = freshState();
+    isFresh = true;
+  }
+  state.settings = Object.assign(defaultSettings(), state.settings || {});
+  state.settings.sections = Object.assign({ pinned: true, chats: true }, state.settings.sections || {});
+  state.prompts = state.prompts || [];
+  state.schedules = state.schedules || [];
+  state.checklists = state.checklists || {};
+  state.usage = state.usage || { questions: 0, liveCalls: 0 };
+  let session = loadSession();
+
+  const getAgent = (id) => state.agents.find((a) => a.id === id) || null;
+  const getChat = (id) => state.chats.find((c) => c.id === id) || null;
+  const getDoc = (id) => state.docs.find((d) => d.id === id) || null;
+  const agentDocs = (id) => state.docs.filter((d) => d.agentId === id);
+  const scopeDocsFor = (agentId) => (agentId ? agentDocs(agentId) : state.docs.slice());
+
+  /* =================== Retrieval engine =================== */
+  function stem(t) {
+    if (t.length > 5 && t.endsWith('ing')) return t.slice(0, -3);
+    if (t.length > 4 && t.endsWith('ed')) return t.slice(0, -2);
+    if (t.length > 3 && t.endsWith('s') && !t.endsWith('ss')) return t.slice(0, -1);
+    return t;
+  }
+  function terms(s) {
+    return [
+      ...new Set(
+        (
+          String(s)
+            .toLowerCase()
+            .match(/[a-z0-9]+/g) || []
+        )
+          .filter((t) => t.length > 1 && !STOP.has(t))
+          .map(stem),
+      ),
+    ];
+  }
+  function parseCsvLine(line) {
+    const out = [];
+    let cur = '',
+      q = false;
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (q) {
+        if (c === '"' && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else if (c === '"') q = false;
+        else cur += c;
+      } else if (c === '"') q = true;
+      else if (c === ',') {
+        out.push(cur);
+        cur = '';
+      } else cur += c;
+    }
+    out.push(cur);
+    return out.map((s) => s.trim());
+  }
+  function csvRows(doc) {
+    const lines = String(doc.content || '')
+      .split(/\r?\n/)
+      .filter((l) => l.trim());
+    return { head: parseCsvLine(lines[0] || ''), rows: lines.slice(1).map(parseCsvLine) };
+  }
+  const chunkCache = new Map();
+  function chunkDoc(doc) {
+    const key = doc.id + ':' + doc.size + ':' + (doc.content || '').length;
+    if (chunkCache.has(key)) return chunkCache.get(key);
+    let out = [];
+    const text = doc.content || '';
+    if (doc.type === 'csv') {
+      const { head, rows } = csvRows(doc);
+      out = rows.length
+        ? rows.map((c) => head.map((h, i) => h + ': ' + (c[i] || '—')).join(' | '))
+        : [text.trim()].filter(Boolean);
+    } else {
+      text
+        .split(/\n\s*\n/)
+        .map((b) => b.trim())
+        .filter(Boolean)
+        .forEach((b) => {
+          const clean = b.replace(/^#+\s*/gm, '');
+          if (clean.length > 600)
+            clean
+              .split(/\n/)
+              .filter((x) => x.trim())
+              .forEach((x) => out.push(x.trim()));
+          else out.push(clean);
+        });
+    }
+    chunkCache.set(key, out);
+    return out;
+  }
+  function search(docs, q) {
+    const qt = terms(q);
+    if (!qt.length) return { hits: [], qn: 0 };
+    const res = [];
+    docs.forEach((d, di) => {
+      const nameT = new Set(terms(d.name.replace(/[_.\-]/g, ' ')));
+      chunkDoc(d).forEach((c, ci) => {
+        const ct = new Set(terms(c));
+        let direct = 0,
+          score = 0;
+        qt.forEach((t) => {
+          if (ct.has(t)) {
+            direct++;
+            score += 1;
+          } else if (nameT.has(t)) score += 0.4;
+        });
+        if (direct > 0) res.push({ doc: d, text: c, score, ci, order: di * 1000 + ci });
+      });
+    });
+    res.sort((a, b) => b.score - a.score || a.order - b.order);
+    return { hits: res, qn: qt.length };
+  }
+  function grounding(hits, qn) {
+    if (!hits.length) return null;
+    const pct = Math.min(100, Math.round((hits[0].score / Math.max(1, qn)) * 100));
+    return {
+      pct,
+      level: pct >= 60 ? 'High' : pct >= 34 ? 'Medium' : 'Low',
+      passages: hits.length,
+      docs: new Set(hits.map((h) => h.doc.id)).size,
+    };
+  }
+  function lev(a, b) {
+    const m = a.length,
+      n = b.length;
+    if (!m) return n;
+    if (!n) return m;
+    let prev = Array.from({ length: n + 1 }, (_, i) => i);
+    for (let i = 1; i <= m; i++) {
+      const cur = [i];
+      for (let j = 1; j <= n; j++)
+        cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+    return prev[n];
+  }
+  const norm = (s) =>
+    String(s || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  function sim(a, b) {
+    a = norm(a);
+    b = norm(b);
+    if (!a || !b) return 0;
+    if (a === b) return 1;
+    const ta = new Set(a.split(' ')),
+      tb = new Set(b.split(' '));
+    let inter = 0;
+    ta.forEach((t) => {
+      if (tb.has(t)) inter++;
+    });
+    const jac = inter / new Set([...ta, ...tb]).size;
+    const lv = 1 - lev(a, b) / Math.max(a.length, b.length);
+    let s = Math.max(jac, lv * 0.92);
+    if (a.includes(b) || b.includes(a)) s = Math.max(s, 0.8);
+    return s;
+  }
+  function findDoc(docs, q) {
+    if (!q) return null;
+    let best = null,
+      bs = 0;
+    docs.forEach((d) => {
+      const s = Math.max(sim(q, d.name), sim(q, d.name.replace(/\.[a-z]+$/, '').replace(/_/g, ' ')));
+      if (s > bs) {
+        bs = s;
+        best = d;
+      }
+    });
+    return bs >= 0.3 ? best : null;
+  }
+  function excerptOf(h, showClient) {
+    const a = getAgent(h.doc.agentId);
+    return { docId: h.doc.id, doc: h.doc.name, client: showClient && a ? a.client : '', ci: h.ci, text: h.text };
+  }
+
+  function mapAccount(docs, agent, q) {
+    const target = (agent && agent.target) || 'NetSuite';
+    const out = [];
+    docs
+      .filter((d) => d.type === 'csv' && /account/i.test((d.content || '').split(/\r?\n/)[0]))
+      .forEach((d) => {
+        const { head, rows } = csvRows(d);
+        let ti = head.findIndex(
+          (h) => h.toLowerCase().includes(target.toLowerCase().split(' ')[0]) && /account/i.test(h),
+        );
+        if (ti < 0) ti = Math.min(2, head.length - 1);
+        rows.forEach((r) => {
+          const s = sim(q, r[0]);
+          out.push({
+            source: r[0],
+            target: r[ti] || '',
+            type: r[ti + 1] || '',
+            extra: r[head.length - 1] || '',
+            doc: d.name,
+            conf: Math.round(s * 100),
+          });
+        });
+      });
+    return out
+      .sort((a, b) => b.conf - a.conf)
+      .filter((r) => r.conf >= 35)
+      .slice(0, 3);
+  }
+  function healthCheck(doc) {
+    const { head, rows } = csvRows(doc);
+    const issues = [];
+    const seen = {};
+    rows.forEach((c, i) => {
+      const row = i + 2;
+      if (c.length !== head.length)
+        issues.push({ sev: 'High', row, msg: 'Has ' + c.length + ' columns; the header has ' + head.length });
+      head.forEach((h, j) => {
+        if (!(c[j] || '').trim()) issues.push({ sev: j <= 2 ? 'High' : 'Medium', row, msg: h + ' is blank' });
+      });
+      const key = (c[0] || '').trim().toLowerCase();
+      if (key) {
+        if (seen[key])
+          issues.push({
+            sev: 'Medium',
+            row,
+            msg: 'Duplicate ' + head[0] + ' “' + c[0] + '” (also row ' + seen[key] + ')',
+          });
+        else seen[key] = row;
+      }
+    });
+    return {
+      rows: rows.length,
+      cols: head.length,
+      head,
+      issues,
+      score: Math.max(0, 100 - issues.reduce((s, x) => s + (x.sev === 'High' ? 15 : 8), 0)),
+    };
+  }
+  function firstSentence(c) {
+    let lines = c.split('\n');
+    if (lines.length > 1 && lines[0].length < 60 && !/[.:]$/.test(lines[0])) lines = lines.slice(1);
+    const t = lines.join(' ');
+    const m = t.match(/^.*?[.!?](\s|$)/);
+    return (m ? m[0] : t).trim();
+  }
+  function checklistItems(doc) {
+    if (doc.type === 'csv') return chunkDoc(doc);
+    const items = [];
+    chunkDoc(doc).forEach((c) => {
+      let lines = c.split('\n');
+      if (lines.length > 1 && lines[0].length < 60 && !/[.:]$/.test(lines[0])) lines = lines.slice(1);
+      lines
+        .join(' ')
+        .split(/(?<=[.!?])\s+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 20)
+        .forEach((s) => items.push(s));
+    });
+    return items;
+  }
+  function localSummary(doc) {
+    if (doc.type === 'csv') {
+      const { head, rows } = csvRows(doc);
+      let t =
+        '**' +
+        doc.name +
+        '** is a mapping table with ' +
+        plural(rows.length, 'row') +
+        ' and ' +
+        plural(head.length, 'column') +
+        ': ' +
+        head.join(', ') +
+        '.\n';
+      const lastVals = [...new Set(rows.map((r) => r[head.length - 1]).filter(Boolean))];
+      if (lastVals.length && lastVals.length <= 8)
+        t += '- ' + head[head.length - 1] + ' values: ' + lastVals.join(', ') + '\n';
+      const h = healthCheck(doc);
+      t += '- Data quality score: ' + h.score + '/100 (' + plural(h.issues.length, 'issue') + ')\n';
+      chunkDoc(doc)
+        .slice(0, 3)
+        .forEach((c) => {
+          t += '- ' + c + '\n';
+        });
+      return t.trim();
+    }
+    const words = (doc.content || '').split(/\s+/).filter(Boolean).length;
+    const pts = chunkDoc(doc)
+      .map(firstSentence)
+      .filter((s) => s.length > 25)
+      .slice(0, 5);
+    return (
+      '**' +
+      doc.name +
+      '** has ' +
+      plural(chunkDoc(doc).length, 'passage') +
+      ' and about ' +
+      words +
+      ' words. Key points:\n' +
+      pts.map((p) => '- ' + p).join('\n')
+    );
+  }
+  function autoTitle(q) {
+    let t = String(q)
+      .replace(/^\/(\w+)\s*/, (m, c) => c[0].toUpperCase() + c.slice(1) + ' ')
+      .replace(/[?!.]+$/, '')
+      .trim();
+    t = t
+      .replace(
+        /^(how (does|do|is|are|should)|what(’|')?s|what (is|are|does)|which|who (approves|is)|can you|please|tell me( about)?)\s+/i,
+        '',
+      )
+      .replace(/^(this|the) client(’s|'s)?\s+/i, '');
+    t = t.charAt(0).toUpperCase() + t.slice(1);
+    return clip(t, 48) || 'New chat';
+  }
+  function genInstructionsLocal(v) {
+    const lines = [
+      'You are the ' +
+        (v.name || 'client') +
+        ' assistant for ' +
+        (v.client || 'the client') +
+        ', supporting a ' +
+        (v.source || 'legacy system') +
+        ' to ' +
+        (v.target || 'NetSuite') +
+        ' migration.',
+      '- Answer only from the uploaded project documents and say clearly when something isn’t covered.',
+      '- Quote account numbers, tax codes and field names exactly as they appear.',
+      '- Point out when a rule differs by subsidiary, currency or approval limit.',
+    ];
+    if (v.description && v.description.trim()) lines.push('- Focus: ' + v.description.trim());
+    lines.push(
+      '- Keep answers ' +
+        (v.tone === 'detailed' ? 'thorough, listing every relevant rule.' : 'short and to the point.'),
+    );
+    return lines.join('\n');
+  }
+  function buildFollowups(chat, agent, hits) {
+    const asked = new Set(chat.messages.filter((m) => m.role === 'user').map((m) => m.text.toLowerCase()));
+    const out = [];
+    ((agent && agent.starters) || []).forEach((s) => {
+      if (out.length < 2 && !asked.has(s.toLowerCase())) out.push({ label: s, text: s });
+    });
+    if (hits && hits[0]) out.push({ label: 'Summarize ' + hits[0].doc.name, text: '/summarize ' + hits[0].doc.name });
+    return out.slice(0, 3);
+  }
+  function localAnswer(chat, q) {
+    const agent = getAgent(chat.agentId);
+    const docs = scopeDocsFor(chat.agentId);
+    const who = agent ? agent.client + '’s' : 'your agents’';
+    if (/^\s*(hi|hello|hey|good (morning|afternoon|evening))\b/i.test(q))
+      return {
+        kind: 'greeting',
+        text:
+          'Hi! I’m ' +
+          (agent ? 'the ' + agent.name : 'your Copilot') +
+          '. Ask about ' +
+          (agent ? agent.client + '’s' : 'any client’s') +
+          ' chart of accounts, mappings or processes, or type **/help** to see commands.',
+        excerpts: [],
+      };
+    if (/\b(what can you do|help me|capabilities)\b/i.test(q)) return runCommand(chat, '/help');
+    if (/^(list|show|what)\b.*\b(documents?|files?|docs)\b/i.test(q)) return runCommand(chat, '/docs');
+    if (!docs.length)
+      return {
+        kind: 'no-docs',
+        text: agent
+          ? 'This agent doesn’t have any documents yet. Add files in its Knowledge tab, then ask again.'
+          : 'None of your agents have documents yet. Upload files in Knowledge, then ask again.',
+        excerpts: [],
+      };
+    const limit = agent ? (agent.tone === 'detailed' ? 5 : 3) : 4;
+    const { hits, qn } = search(docs, q);
+    const top = hits.slice(0, limit);
+    if (!top.length) {
+      if (agent && agent.kbOnly === false)
+        return {
+          kind: 'general',
+          text: 'The knowledge base doesn’t cover this. As general practice, confirm the rule with the client’s finance controller, then add it to the knowledge base so I can answer from it next time.',
+          excerpts: [],
+        };
+      return {
+        kind: 'no-match',
+        text:
+          'I couldn’t find anything about that in ' +
+          who +
+          ' knowledge base. Try different keywords, or upload a document that covers it.',
+        excerpts: [],
+      };
+    }
+    const g = grounding(top, qn);
+    const text =
+      agent && agent.tone === 'detailed'
+        ? 'I found ' +
+          plural(top.length, 'relevant passage') +
+          ' across ' +
+          plural(g.docs, 'document') +
+          ' in ' +
+          who +
+          ' knowledge base. The strongest match is in **' +
+          top[0].doc.name +
+          '**. Check each excerpt against the source before using it in a deliverable.'
+        : agent
+          ? 'Here’s what ' + who + ' knowledge base says:'
+          : 'Across your agents’ knowledge bases, here’s what I found:';
+    return {
+      kind: 'answer',
+      text,
+      excerpts: top.map((h) => excerptOf(h, !agent)),
+      grounding: g,
+      followups: buildFollowups(chat, agent, top),
+    };
+  }
+  function runCommand(chat, text) {
+    const agent = getAgent(chat.agentId);
+    const docs = scopeDocsFor(chat.agentId);
+    const m = text.trim().match(/^\/(\w+)\s*(.*)$/);
+    const cmd = m ? m[1].toLowerCase() : '';
+    const arg = m ? m[2].trim() : '';
+    const R = (t, extra) => Object.assign({ kind: 'tool', text: t, excerpts: [] }, extra || {});
+    if (cmd === 'help')
+      return R(
+        'Here’s what I can do:\n- Answer questions from ' +
+          (agent ? agent.client + '’s' : 'every agent’s') +
+          ' documents, with sources\n' +
+          COMMANDS.map((c) => '- **' + c.cmd + '**' + (c.args ? ' ' + c.args : '') + ': ' + c.desc).join('\n') +
+          '\n- Type **@** on the home screen to pick an agent',
+      );
+    if (cmd === 'docs') {
+      if (!docs.length) return R('There are no documents in scope yet.');
+      return R(
+        'There ' +
+          (docs.length === 1 ? 'is ' : 'are ') +
+          plural(docs.length, 'document') +
+          ' in scope:\n| Document | Type | Passages |' +
+          (agent ? '' : ' Agent |') +
+          '\n|---|---|---|' +
+          (agent ? '' : '---|') +
+          '\n' +
+          docs
+            .map(
+              (d) =>
+                '| ' +
+                d.name +
+                ' | ' +
+                d.type.toUpperCase() +
+                ' | ' +
+                chunkDoc(d).length +
+                ' |' +
+                (agent ? '' : ' ' + (getAgent(d.agentId) || {}).client + ' |'),
+            )
+            .join('\n'),
+      );
+    }
+    if (cmd === 'summarize') {
+      if (!arg) return R('Add a document name, for example **/summarize tax_code_mapping.csv**.');
+      const d = findDoc(docs, arg);
+      if (!d) return R('I couldn’t find a document matching “' + arg + '”. Type **/docs** to see what’s available.');
+      return R(localSummary(d), {
+        excerpts: [{ docId: d.id, doc: d.name, client: '', ci: 0, text: chunkDoc(d)[0] || '' }],
+      });
+    }
+    if (cmd === 'map') {
+      if (!arg) return R('Add an account name, for example **/map HDFC Current Account**.');
+      const r = mapAccount(docs, agent, arg);
+      if (!r.length)
+        return R('I couldn’t find an account close to “' + arg + '” in any chart of accounts mapping in scope.');
+      return R(
+        'Suggested mappings for **' +
+          arg +
+          '**:\n| Source account | Suggested target | Type | Confidence |\n|---|---|---|---|\n' +
+          r.map((x) => '| ' + x.source + ' | ' + x.target + ' | ' + x.type + ' | ' + x.conf + '% |').join('\n') +
+          '\nSource: [' +
+          r[0].doc +
+          ']',
+      );
+    }
+    if (cmd === 'health') {
+      const csvs = docs.filter((d) => d.type === 'csv');
+      const d = arg ? findDoc(csvs, arg) : csvs[0];
+      if (!d)
+        return R(
+          arg ? 'I couldn’t find a CSV document matching “' + arg + '”.' : 'There are no CSV mapping files in scope.',
+        );
+      const h = healthCheck(d);
+      return R(
+        '**' +
+          d.name +
+          '** scored **' +
+          h.score +
+          '/100** (' +
+          plural(h.rows, 'row') +
+          ', ' +
+          plural(h.issues.length, 'issue') +
+          ').' +
+          (h.issues.length
+            ? '\n| Row | Severity | Issue |\n|---|---|---|\n' +
+              h.issues.map((i) => '| ' + i.row + ' | ' + i.sev + ' | ' + i.msg + ' |').join('\n')
+            : '\nNo blanks, duplicates or column mismatches found.'),
+      );
+    }
+    if (cmd === 'checklist') {
+      const pool = docs.filter((d) => d.type !== 'csv');
+      const d = arg ? findDoc(docs, arg) : pool[0];
+      if (!d)
+        return R(arg ? 'I couldn’t find a document matching “' + arg + '”.' : 'There are no SOP documents in scope.');
+      return R(
+        'Checklist from **' +
+          d.name +
+          '**:\n' +
+          checklistItems(d)
+            .map((s) => '- ☐ ' + s)
+            .join('\n') +
+          '\nOpen **AI tools › SOP checklist** to tick items off.',
+      );
+    }
+    return R('Unknown command **/' + cmd + '**. Type **/help** to see the commands.');
+  }
+  function liveTier() {
+    return { low: 'quick', medium: 'default', high: 'complex' }[ui.effort] || 'default';
+  }
+  function liveErrorCopy(code) {
+    return (
+      {
+        not_granted:
+          'Nova Live wasn’t allowed, so I can’t use it in this view. Switch to Nova Local, or allow it from the artifact’s Permissions menu.',
+        rate_limited: 'Nova Live is busy right now. Wait a minute and try again.',
+        sampling_disabled: 'Nova Live is turned off for your account. Switch to Nova Local.',
+      }[code] || 'Nova Live couldn’t answer (' + (code || 'error') + '). Try again or switch to Nova Local.'
+    );
+  }
+
+  /* =================== UI state =================== */
+  const ui = {
+    login: {
+      email: '',
+      remember: true,
+      errors: {},
+      banner: '',
+      loading: false,
+      showPw: false,
+      attempts: 0,
+      lockUntil: 0,
+      capsOn: false,
+    },
+    mode: 'agent',
+    homeAgent: (state.agents.find((a) => a.pinned) || state.agents[0] || {}).id || null,
+    model: 'local',
+    effort: state.settings.effort,
+    temp: false,
+    draft: {},
+    gen: null,
+    stick: true,
+    listening: false,
+    speaking: null,
+    editing: null,
+    pop: null,
+    modal: null,
+    palette: null,
+    chatFilter: 'all',
+    slash: null,
+    sideOpen: false,
+    agentQ: '',
+    agentSource: 'all',
+    agentSort: 'newest',
+    kb: { agent: 'all', q: '', sel: new Set(), uploadAgent: (state.agents[0] || {}).id || '' },
+    agentKbQ: '',
+    builder: null,
+    cfg: null,
+    genLoading: false,
+    tools: {
+      agent: (state.agents[0] || {}).id || '',
+      mapQ: '',
+      mapResult: null,
+      batch: '',
+      batchResult: null,
+      healthDoc: '',
+      health: null,
+      checkDoc: '',
+      sumDoc: '',
+      summary: null,
+      sumLoading: false,
+    },
+    prompts: { q: '', cat: 'all' },
+  };
+  const caps = { sample: null, dictation: null, tts: null, downloads: null };
+
+  async function loadCaps() {
+    if (!window.claude || typeof window.claude.use !== 'function') return;
+    await Promise.all(
+      ['sample', 'dictation', 'tts', 'downloads'].map(async (n) => {
+        try {
+          caps[n] = await window.claude.use(n);
+        } catch (e) {
+          caps[n] = null;
+        }
+      }),
+    );
+    if (caps.dictation) {
+      caps.dictation.onFinal(({ text }) => {
+        if (!text) return;
+        const ta = $('#composer-input');
+        const key = ta ? ta.dataset.key : 'home';
+        const cur = ui.draft[key] || '';
+        ui.draft[key] = (cur && !/\s$/.test(cur) ? cur + ' ' : cur) + text.trim();
+        if (ta) {
+          ta.value = ui.draft[key];
+          onComposerInput(ta);
+        }
+      });
+      caps.dictation.onPartial(({ text }) => {
+        const p = $('#dict-partial');
+        if (p) p.textContent = text || '';
+      });
+      caps.dictation.onState(({ state: st, reason }) => {
+        ui.listening = st !== 'idle';
+        const b = $('[data-testid="btn-mic"]');
+        if (b) {
+          b.classList.toggle('listening', ui.listening);
+          b.setAttribute('aria-pressed', String(ui.listening));
+        }
+        if (st === 'idle') {
+          const p = $('#dict-partial');
+          if (p) p.textContent = '';
+          if (reason === 'unavailable') {
+            caps.dictation = null;
+            render();
+            toast('Voice input isn’t available here. You can keep typing.', 'error');
+          } else if (reason === 'upstream_error')
+            toast('Voice input stopped because of a microphone problem.', 'error');
+        }
+      });
+    }
+    if (caps.tts)
+      caps.tts.onState(({ state: st }) => {
+        if (st === 'idle') {
+          ui.speaking = null;
+          refreshSpeak();
+        }
+      });
+    if (state.settings.defaultModel === 'live' && caps.sample) ui.model = 'live';
+    render();
+  }
+
+  /* =================== Settings & theme =================== */
+  function resolvedDark() {
+    const t = state.settings.theme;
+    if (t === 'dark') return true;
+    if (t === 'light') return false;
+    return !!(window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+  }
+  function applySettings() {
+    const r = document.documentElement,
+      s = state.settings;
+    if (s.theme === 'light' || s.theme === 'dark') r.setAttribute('data-theme', s.theme);
+    else r.removeAttribute('data-theme');
+    if (s.accent && s.accent !== 'cyan') r.setAttribute('data-accent', s.accent);
+    else r.removeAttribute('data-accent');
+    if (s.font && s.font !== 'md') r.setAttribute('data-font', s.font);
+    else r.removeAttribute('data-font');
+    if (s.reduceMotion) r.setAttribute('data-motion', 'reduce');
+    else r.removeAttribute('data-motion');
+  }
+  if (window.matchMedia)
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+      if (state.settings.theme === 'system') render();
+    });
+
+  /* =================== Toasts =================== */
+  function toast(msg, type, action) {
+    const box = $('#toasts');
+    if (!box) return;
+    const el = document.createElement('div');
+    el.className = 'toast' + (type === 'error' ? ' error' : '');
+    el.setAttribute('role', type === 'error' ? 'alert' : 'status');
+    el.setAttribute('data-testid', type === 'error' ? 'toast-error' : 'toast-success');
+    el.innerHTML =
+      '<span data-testid="toast-message">' +
+      esc(msg) +
+      '</span>' +
+      (action ? '<button data-testid="toast-action">' + esc(action.label) + '</button>' : '') +
+      '<button class="x" aria-label="Dismiss" data-testid="btn-toast-close">✕</button>';
+    if (action)
+      el.querySelector('[data-testid="toast-action"]').onclick = () => {
+        el.remove();
+        action.fn();
+      };
+    el.querySelector('.x').onclick = () => el.remove();
+    box.appendChild(el);
+    while (box.children.length > 4) box.firstChild.remove();
+    setTimeout(() => el.remove(), action ? 6000 : 3600);
+  }
+
+  /* =================== Routing =================== */
+  function parseRoute() {
+    const h = decodeURIComponent(location.hash.slice(1));
+    if (!session) {
+      if (h !== 'login') history.replaceState(null, '', '#login');
+      return { name: 'login' };
+    }
+    if (h === '' || h === 'login' || h === 'new') {
+      if (h !== 'new') history.replaceState(null, '', '#new');
+      return { name: 'new' };
+    }
+    let m;
+    if ((m = h.match(/^chat-([a-z0-9]+)$/))) return { name: 'chat', id: m[1] };
+    if (h === 'agents') return { name: 'agents' };
+    if (h === 'create-agent') return { name: 'builder' };
+    if ((m = h.match(/^agent-([a-z0-9]+)(?:-(knowledge|config|analytics))?$/)))
+      return { name: 'agent', id: m[1], tab: m[2] || 'overview' };
+    if (h === 'knowledge') return { name: 'knowledge' };
+    if ((m = h.match(/^tools(?:-(health|checklist|summarize))?$/))) return { name: 'tools', tab: m[1] || 'mapper' };
+    if (h === 'prompts' || h === 'scheduled' || h === 'customize') return { name: h };
+    return { name: 'notfound' };
+  }
+  function go(h) {
+    if (location.hash.slice(1) === h) render();
+    else location.hash = h;
+  }
+  let route = { name: 'login' };
+
+  /* =================== Render =================== */
+  const appEl = $('#app');
+  function render() {
+    applySettings();
+    const ae = document.activeElement;
+    const focusId = ae && ae.id && ae.matches('input,textarea,select') ? ae.id : null;
+    const selS = focusId && ae.selectionStart != null ? ae.selectionStart : null;
+    const threadEl = $('#thread');
+    const keepScroll = threadEl && !ui.stick ? threadEl.scrollTop : null;
+    route = parseRoute();
+    if (!session) {
+      appEl.className = 'login-mode';
+      appEl.innerHTML = viewLogin();
+      document.title = 'Sign in · ERP Consultant Copilot';
+      renderOverlays();
+      restoreFocus(focusId, selS);
+      return;
+    }
+    appEl.className = (state.settings.sidebarCollapsed ? 'collapsed ' : '') + (ui.sideOpen ? 'side-open' : '');
+    appEl.innerHTML =
+      sidebarHtml() +
+      '<div class="scrim" data-action="close-side"></div><main class="main" id="main" data-testid="main">' +
+      mainHtml() +
+      '</main>';
+    document.title = pageTitle() + ' · ERP Consultant Copilot';
+    const t = $('#thread');
+    if (t) {
+      if (keepScroll != null) t.scrollTop = keepScroll;
+      else t.scrollTop = t.scrollHeight;
+    }
+    const ta = $('#composer-input');
+    if (ta) autosize(ta);
+    renderOverlays();
+    restoreFocus(focusId, selS);
+  }
+  function restoreFocus(id, sel) {
+    if (!id) return;
+    const el = document.getElementById(id);
+    if (el && document.activeElement !== el) {
+      el.focus();
+      if (sel != null && el.setSelectionRange)
+        try {
+          el.setSelectionRange(sel, sel);
+        } catch (e) {}
+    }
+  }
+  function pageTitle() {
+    const r = route;
+    if (r.name === 'chat') {
+      const c = getChat(r.id);
+      return c ? c.title : 'Chat';
+    }
+    if (r.name === 'agent') {
+      const a = getAgent(r.id);
+      return a ? a.name : 'Agent';
+    }
+    return (
+      {
+        new: 'New chat',
+        agents: 'Agents',
+        builder: 'Create agent',
+        knowledge: 'Knowledge',
+        tools: 'AI tools',
+        prompts: 'Prompt library',
+        scheduled: 'Scheduled',
+        customize: 'Customize',
+        notfound: 'Not found',
+      }[r.name] || 'Copilot'
+    );
+  }
+  function renderOverlays() {
+    renderPop();
+    renderModal();
+  }
+  function mainHtml() {
+    const r = route;
+    switch (r.name) {
+      case 'new':
+        return viewHome();
+      case 'chat':
+        return viewChat(r.id);
+      case 'agents':
+        return viewAgents();
+      case 'builder':
+        return viewBuilder();
+      case 'agent':
+        return viewAgent(r);
+      case 'knowledge':
+        return viewKnowledge();
+      case 'tools':
+        return viewTools(r.tab);
+      case 'prompts':
+        return viewPrompts();
+      case 'scheduled':
+        return viewScheduled();
+      case 'customize':
+        return viewCustomize();
+      default:
+        return viewNotFound('Page not found', 'The link may be broken or the item was deleted.');
+    }
+  }
+
+  function topbar(title, right) {
+    return (
+      '<div class="main-top" data-testid="top-bar"><button class="iconbtn side-open-btn" data-action="open-side" data-testid="btn-open-sidebar" aria-label="Open sidebar">' +
+      icon('sidebar') +
+      '</button><div class="top-title">' +
+      (title || '') +
+      '</div><span class="spacer"></span>' +
+      (right || '') +
+      '<button class="iconbtn" data-action="toggle-theme" data-testid="btn-theme" aria-label="Switch to ' +
+      (resolvedDark() ? 'light' : 'dark') +
+      ' theme" title="Switch theme">' +
+      icon(resolvedDark() ? 'sun' : 'moon') +
+      '</button></div>'
+    );
+  }
+  function viewNotFound(t, p) {
+    return (
+      topbar('') +
+      '<div class="page"><div class="page-inner"><div class="empty" data-testid="page-not-found"><h2 data-testid="page-title">' +
+      esc(t) +
+      '</h2><p>' +
+      esc(p) +
+      '</p><a class="btn primary" href="#new" data-testid="btn-go-home">Start a new chat</a></div></div></div>'
+    );
+  }
+
+  /* =================== Sidebar =================== */
+  function isNav(n) {
+    const r = route.name;
+    if (n === 'agents') return r === 'agents' || r === 'agent' || r === 'builder';
+    return r === n;
+  }
+  function filteredChats() {
+    const f = ui.chatFilter;
+    return myChats()
+      .filter((c) => f === 'all' || (f === 'ask' ? !c.agentId : c.agentId === f))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+  function chatLink(c) {
+    const active = route.name === 'chat' && route.id === c.id;
+    return (
+      '<div class="chat-link' +
+      (active ? ' active' : '') +
+      '" data-testid="chat-item" data-chat-id="' +
+      c.id +
+      '"><a href="#chat-' +
+      c.id +
+      '" data-testid="chat-link" ' +
+      (active ? 'aria-current="page"' : '') +
+      '>' +
+      (c.temp ? icon('ghost', 'sm') : c.scheduled ? icon('clock', 'sm') : '<span class="dot"></span>') +
+      '<span class="t" data-testid="chat-item-title">' +
+      esc(c.title) +
+      '</span></a><button class="iconbtn sm more" data-action="pop" data-value="chat-menu" data-id="' +
+      c.id +
+      '" data-testid="btn-chat-menu" aria-label="Options for ' +
+      esc(c.title) +
+      '">' +
+      icon('more') +
+      '</button></div>'
+    );
+  }
+  function sidebarHtml() {
+    const s = state.settings.sections;
+    const nav = (href, ic, label, tid, extra) =>
+      '<a href="#' +
+      href +
+      '" class="side-link" data-testid="' +
+      tid +
+      '" ' +
+      (isNav(href === 'new' ? 'new' : href) ? 'aria-current="page"' : '') +
+      '>' +
+      icon(ic) +
+      '<span>' +
+      label +
+      '</span>' +
+      (extra || '') +
+      '</a>';
+    const pinnedAgents = state.agents.filter((a) => a.pinned);
+    const pinnedChats = myChats()
+      .filter((c) => c.pinned)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    const chats = filteredChats().filter((c) => !c.pinned);
+    const filterLabel =
+      ui.chatFilter === 'all'
+        ? ''
+        : ui.chatFilter === 'ask'
+          ? 'Ask mode'
+          : (getAgent(ui.chatFilter) || {}).client || '';
+    return (
+      '<aside class="sidebar" data-testid="sidebar" aria-label="Sidebar">' +
+      '<div class="side-top"><button class="iconbtn" data-action="toggle-sidebar" data-testid="btn-toggle-sidebar" aria-label="Collapse sidebar" title="Collapse sidebar (Ctrl+B)">' +
+      icon('sidebar') +
+      '</button>' +
+      '<button class="iconbtn" data-action="nav-back" data-testid="btn-nav-back" aria-label="Back">' +
+      icon('left') +
+      '</button><button class="iconbtn" data-action="nav-forward" data-testid="btn-nav-forward" aria-label="Forward">' +
+      icon('right') +
+      '</button><span class="spacer"></span><span class="brand-mini" data-testid="brand">' +
+      logoSvg() +
+      'Copilot</span></div>' +
+      '<nav class="side-nav" aria-label="Main">' +
+      '<a href="#new" class="side-link new" data-testid="nav-new" ' +
+      (route.name === 'new' ? 'aria-current="page"' : '') +
+      '>' +
+      icon('plus') +
+      '<span>New chat</span><kbd class="hide-sm">Ctrl ⇧ O</kbd></a>' +
+      '<button class="side-link" data-action="open-palette" data-testid="nav-search">' +
+      icon('search') +
+      '<span>Search</span><kbd class="hide-sm">Ctrl K</kbd></button>' +
+      nav(
+        'agents',
+        'bot',
+        'Agents',
+        'nav-agents',
+        '<span class="badge" data-testid="nav-agent-count">' + state.agents.length + '</span>',
+      ) +
+      nav('knowledge', 'book', 'Knowledge', 'nav-knowledge') +
+      nav('tools', 'spark', 'AI tools', 'nav-tools', '<span class="pill accent">New</span>') +
+      nav('prompts', 'library', 'Prompt library', 'nav-prompts') +
+      nav('scheduled', 'clock', 'Scheduled', 'nav-scheduled') +
+      nav('customize', 'sliders', 'Customize', 'nav-customize') +
+      (isAdmin()
+        ? '<a href="#admin" class="side-link" data-testid="nav-admin-console">' +
+          icon('shield') +
+          '<span>Admin console</span></a>'
+        : '') +
+      '</nav><div class="side-scroll">' +
+      '<button class="side-h" data-action="toggle-section" data-value="pinned" aria-expanded="' +
+      s.pinned +
+      '" data-testid="section-pinned">Pinned ' +
+      icon('chev') +
+      '</button>' +
+      (s.pinned
+        ? '<div data-testid="pinned-list">' +
+          (pinnedAgents.length || pinnedChats.length
+            ? pinnedAgents
+                .map(
+                  (a) =>
+                    '<div class="chat-link" data-testid="pinned-agent"><a href="#agent-' +
+                    a.id +
+                    '">' +
+                    avatar(a, 'xs') +
+                    '<span class="t">' +
+                    esc(a.name) +
+                    '</span></a></div>',
+                )
+                .join('') + pinnedChats.map(chatLink).join('')
+            : '<p class="side-empty" data-testid="pinned-empty">Pin agents or chats to keep them here.</p>') +
+          '</div>'
+        : '') +
+      '<div class="side-h-row"><button class="side-h" data-action="toggle-section" data-value="chats" aria-expanded="' +
+      s.chats +
+      '" data-testid="section-chats">Chats' +
+      (filterLabel ? ' · ' + esc(filterLabel) : '') +
+      ' ' +
+      icon('chev') +
+      '</button><button class="iconbtn sm" data-action="pop" data-value="chat-filter" data-testid="btn-chat-filter" aria-label="Filter chats" aria-pressed="' +
+      (ui.chatFilter !== 'all') +
+      '">' +
+      icon('filter') +
+      '</button></div>' +
+      (s.chats
+        ? '<div data-testid="chat-list">' +
+          (chats.length
+            ? chats.map(chatLink).join('')
+            : '<p class="side-empty" data-testid="chats-empty">' +
+              (ui.chatFilter === 'all' ? 'No chats yet.' : 'No chats match this filter.') +
+              '</p>') +
+          '</div>'
+        : '') +
+      '</div><div class="side-foot"><button class="user-btn" data-action="pop" data-value="user-menu" data-testid="btn-user-menu"><span class="uavatar">' +
+      esc(initials(state.settings.displayName)) +
+      '</span><span class="who"><span data-testid="user-name">' +
+      esc(state.settings.displayName) +
+      '</span> <small data-testid="user-org">· ' +
+      esc(state.settings.org) +
+      '</small></span><span class="pill ' +
+      (isAdmin() ? 'role-admin' : '') +
+      '" data-testid="user-role">' +
+      (isAdmin() ? 'Admin' : 'User') +
+      '</span>' +
+      icon('chev', 'sm') +
+      '</button></div></aside>'
+    );
+  }
+
+  /* =================== Home =================== */
+  function greeting() {
+    const h = new Date().getHours();
+    const first = String(state.settings.displayName || '').split(' ')[0] || 'there';
+    if (h >= 22 || h < 5) return 'Hello, night owl';
+    if (h < 12) return 'Good morning, ' + first;
+    if (h < 17) return 'Good afternoon, ' + first;
+    return 'Good evening, ' + first;
+  }
+  function viewHome() {
+    const agent = ui.mode === 'agent' ? getAgent(ui.homeAgent) : null;
+    const ideas = [
+      ['bot', 'Build an agent from a client brief', 'create-agent', 'idea-create-agent'],
+      ['shield', 'Check a mapping file for gaps', 'tools-health', 'idea-health-check'],
+      ['list', 'Turn an SOP into a checklist', 'tools-checklist', 'idea-checklist'],
+      ['clock', 'Schedule a weekly status digest', 'scheduled', 'idea-schedule'],
+    ];
+    const right =
+      '<button class="iconbtn" data-action="toggle-temp" aria-pressed="' +
+      ui.temp +
+      '" data-testid="btn-temp-chat" aria-label="Temporary chat" title="Temporary chat">' +
+      icon('ghost') +
+      '</button>';
+    return (
+      topbar('', right) +
+      '<div class="home" data-testid="page-home"><div class="aurora" aria-hidden="true"></div><div class="home-center">' +
+      '<div class="hero">' +
+      logoSvg('logo-draw') +
+      '<h1 data-testid="greeting">' +
+      esc(greeting()) +
+      '</h1></div>' +
+      (ui.temp
+        ? '<div class="temp-banner" data-testid="temp-banner">' +
+          icon('ghost', 'sm') +
+          'Temporary chat: it won’t be saved after you reload.</div>'
+        : '') +
+      (isAdmin()
+        ? '<div class="temp-banner admin-banner" data-testid="admin-chat-banner">' +
+          icon('shield', 'sm') +
+          'Admin: Chat prompts can delete or update database rows after you confirm.</div>'
+        : '') +
+      composerHtml('home', null) +
+      (agent && agent.starters && agent.starters.length
+        ? '<div class="starters" data-testid="starter-list">' +
+          agent.starters
+            .map(
+              (s) =>
+                '<button class="chip" data-action="send-text" data-value="' +
+                esc(s) +
+                '" data-testid="starter-chip">' +
+                esc(s) +
+                '</button>',
+            )
+            .join('') +
+          '</div>'
+        : '') +
+      '<section class="ideas" data-testid="ideas"><h2>Ideas for you</h2>' +
+      ideas
+        .map(
+          (i) =>
+            '<button class="idea" data-action="go" data-value="' +
+            i[2] +
+            '" data-testid="' +
+            i[3] +
+            '"><span class="ii">' +
+            icon(i[0]) +
+            '</span>' +
+            i[1] +
+            '</button>',
+        )
+        .join('') +
+      '</section>' +
+      '</div></div>'
+    );
+  }
+
+  /* =================== Composer =================== */
+  function composerHtml(key, chat) {
+    const draft = ui.draft[key] || '';
+    const busy = !!ui.gen;
+    const agentId = chat ? chat.agentId : ui.mode === 'agent' ? ui.homeAgent : null;
+    const agent = getAgent(agentId);
+    const generatingHere = busy && chat && ui.gen.chatId === chat.id;
+    return (
+      '<div class="composer-wrap" data-testid="composer-wrap"><form class="composer" data-form="composer" data-key="' +
+      key +
+      '" data-testid="composer" novalidate>' +
+      '<div class="slash-pop" id="slash-pop" data-testid="slash-menu" role="listbox" hidden></div>' +
+      '<label for="composer-input" class="visually-hidden">Message</label>' +
+      '<textarea id="composer-input" data-key="' +
+      key +
+      '" rows="2" maxlength="' +
+      MAX_MSG +
+      '" placeholder="' +
+      (chat ? 'Reply to ' + esc(agent ? agent.name : 'Copilot') + '…' : 'How can I help you today?') +
+      '" data-testid="input-message" aria-describedby="composer-hint">' +
+      esc(draft) +
+      '</textarea>' +
+      '<div class="dict-partial" id="dict-partial" data-testid="dictation-partial" aria-live="polite"></div>' +
+      '<div class="composer-row"><button type="button" class="iconbtn" data-action="pop" data-value="plus" data-testid="btn-composer-plus" aria-label="Add files, prompts or commands">' +
+      icon('plus') +
+      '</button>' +
+      (chat
+        ? '<span class="ctx-badge" data-testid="chat-scope">' +
+          (agent ? avatar(agent, 'xs') + esc(agent.name) : icon('globe', 'sm') + 'Chat · company database') +
+          '</span>'
+        : '<div class="seg" role="group" aria-label="Mode" data-testid="mode-toggle"><button type="button" data-action="set-mode" data-value="ask" aria-pressed="' +
+          (ui.mode === 'ask') +
+          '" data-testid="mode-ask" title="Query the company database and every knowledge base">Chat</button><button type="button" data-action="set-mode" data-value="agent" aria-pressed="' +
+          (ui.mode === 'agent') +
+          '" data-testid="mode-agent" title="Chat with one client agent">Agent</button></div>') +
+      '<span class="spacer"></span><button type="button" class="model-btn" data-action="pop" data-value="model" data-testid="btn-model-picker" aria-label="Model and effort"><span data-testid="model-name">' +
+      (ui.model === 'live' ? 'Nova Live' : 'Nova Local') +
+      '</span><small data-testid="effort-label">' +
+      { low: 'Low', medium: 'Medium', high: 'High' }[ui.effort] +
+      '</small>' +
+      icon('chev', 'sm') +
+      '</button>' +
+      (caps.dictation
+        ? '<button type="button" class="iconbtn mic-btn' +
+          (ui.listening ? ' listening' : '') +
+          '" data-action="mic" data-testid="btn-mic" aria-pressed="' +
+          ui.listening +
+          '" aria-label="Voice input">' +
+          icon('mic') +
+          '</button>'
+        : '') +
+      (generatingHere
+        ? '<button type="button" class="send-btn stop" data-action="stop" data-testid="btn-stop" aria-label="Stop generating">' +
+          icon('stop') +
+          '</button>'
+        : '<button type="submit" class="send-btn" data-testid="btn-send" aria-label="Send message" ' +
+          (!draft.trim() || busy ? 'disabled' : '') +
+          '>' +
+          icon('up') +
+          '</button>') +
+      '</div></form><div class="composer-sub" id="composer-hint">' +
+      (!chat && ui.mode === 'agent'
+        ? '<button type="button" class="ctx-btn" data-action="pop" data-value="agent-pick" data-testid="btn-agent-picker">' +
+          (agent
+            ? avatar(agent, 'xs') + '<span data-testid="selected-agent">' + esc(agent.name) + '</span>'
+            : '<span data-testid="selected-agent">Choose an agent</span>') +
+          icon('chev', 'sm') +
+          '</button>'
+        : '') +
+      (!chat && ui.mode === 'ask'
+        ? '<span data-testid="ask-scope">' +
+          icon('globe', 'sm') +
+          ' Company database + every knowledge base</span>' +
+          dbAccessPill()
+        : '') +
+      '<span data-testid="doc-scope">' +
+      plural(scopeDocsFor(agentId).length, 'document') +
+      ' in scope</span><span class="spacer"></span><span class="hide-sm">Type / for commands' +
+      (chat ? '' : ', @ for agents') +
+      '</span><span data-testid="char-count">' +
+      draft.length +
+      '/' +
+      MAX_MSG +
+      '</span></div>' +
+      '<input type="file" id="composer-file" class="visually-hidden" multiple accept=".txt,.csv,.md,.json" data-testid="input-composer-file" tabindex="-1"></div>'
+    );
+  }
+  function autosize(ta) {
+    ta.style.height = 'auto';
+    ta.style.height = Math.min(ta.scrollHeight, 220) + 'px';
+  }
+
+  /* =================== Chat =================== */
+  function viewChat(id) {
+    const chat = getChat(id);
+    if (!chat) return viewNotFound('Chat not found', 'It may have been deleted, or it was a temporary chat.');
+    const right =
+      '<button class="iconbtn" data-action="pin-chat" data-id="' +
+      chat.id +
+      '" aria-pressed="' +
+      !!chat.pinned +
+      '" data-testid="btn-pin-chat" aria-label="' +
+      (chat.pinned ? 'Unpin chat' : 'Pin chat') +
+      '" title="Pin">' +
+      icon('star') +
+      '</button>' +
+      '<button class="iconbtn" data-action="rename-chat" data-id="' +
+      chat.id +
+      '" data-testid="btn-rename-chat" aria-label="Rename chat" title="Rename">' +
+      icon('edit') +
+      '</button>' +
+      '<button class="iconbtn" data-action="export-chat" data-id="' +
+      chat.id +
+      '" data-testid="btn-export-chat" aria-label="Export chat" title="Export as Markdown">' +
+      icon('download') +
+      '</button>' +
+      '<button class="iconbtn" data-action="delete-chat" data-id="' +
+      chat.id +
+      '" data-testid="btn-delete-chat" aria-label="Delete chat" title="Delete">' +
+      icon('trash') +
+      '</button>';
+    const title =
+      '<h1 class="chat-title" data-testid="chat-title">' +
+      esc(chat.title) +
+      '</h1>' +
+      (chat.temp ? '<span class="pill" data-testid="temp-badge">Temporary</span>' : '');
+    return (
+      topbar(title, right) +
+      '<div class="thread" id="thread" data-testid="message-list"><div class="thread-inner">' +
+      (chat.messages.length
+        ? chat.messages.map((m, i) => msgHtml(chat, m, i)).join('')
+        : '<div class="chat-empty" data-testid="chat-empty">Ask your first question below.</div>') +
+      '</div></div><button class="jump" id="jump" data-action="jump" data-testid="btn-jump-latest" hidden>' +
+      icon('down', 'sm') +
+      'Jump to latest</button>' +
+      '<div class="composer-dock">' +
+      composerHtml(chat.id, chat) +
+      '<p class="disclaimer">Answers come from uploaded documents. Check figures against the source before using them.</p></div>'
+    );
+  }
+  function msgHtml(chat, m, i) {
+    const isLast = i === chat.messages.length - 1;
+    const busy = !!ui.gen;
+    if (m.role === 'user') {
+      if (ui.editing === m.id)
+        return (
+          '<div class="msg user editing" data-testid="message-user" data-message-id="' +
+          m.id +
+          '"><form class="edit-box" data-form="edit-msg" data-id="' +
+          m.id +
+          '" novalidate><label for="edit-input" class="visually-hidden">Edit message</label><textarea id="edit-input" name="text" maxlength="' +
+          MAX_MSG +
+          '" data-testid="input-edit-message">' +
+          esc(m.text) +
+          '</textarea><div class="err" data-testid="error-edit-message"></div><div class="row-end"><button type="button" class="btn sm" data-action="cancel-edit" data-testid="btn-cancel-edit">Cancel</button><button type="submit" class="btn primary sm" data-testid="btn-save-edit">Save and resend</button></div></form></div>'
+        );
+      return (
+        '<div class="msg user" data-testid="message-user" data-message-id="' +
+        m.id +
+        '"><div class="bubble" data-testid="user-text">' +
+        esc(m.text) +
+        '</div><div class="msg-actions hover-only"><button class="iconbtn sm" data-action="copy-msg" data-id="' +
+        m.id +
+        '" data-testid="btn-copy-user" aria-label="Copy message">' +
+        icon('copy') +
+        '</button>' +
+        (busy
+          ? ''
+          : '<button class="iconbtn sm" data-action="edit-msg" data-id="' +
+            m.id +
+            '" data-testid="btn-edit-message" aria-label="Edit message">' +
+            icon('edit') +
+            '</button>') +
+        '</div></div>'
+      );
+    }
+    const agent = getAgent(chat.agentId);
+    const showCite = state.settings.showCitations && (!agent || agent.citations !== false);
+    const st = m.status || 'done';
+    let h =
+      '<div class="msg bot" data-testid="message-assistant" data-message-id="' +
+      m.id +
+      '" data-status="' +
+      st +
+      '" data-answer-kind="' +
+      esc(m.kind || '') +
+      '">' +
+      '<div class="bot-mark">' +
+      (agent ? avatar(agent, 'sm') : logoSvg()) +
+      '</div><div class="msg-body"><div class="msg-meta"><span data-testid="message-author">' +
+      esc(agent ? agent.name : 'Copilot · all agents') +
+      '</span><span class="model-tag' +
+      (m.model === 'live' ? ' live' : '') +
+      '" data-testid="message-model">' +
+      (m.model === 'live' ? 'LIVE' : 'LOCAL') +
+      '</span></div>';
+    if (st === 'thinking')
+      h +=
+        '<div class="thinking" data-testid="thinking-indicator">' +
+        (m.model === 'live' ? 'Thinking with Nova Live…' : 'Searching the knowledge base…') +
+        '</div>';
+    if (m.text || st === 'streaming')
+      h +=
+        '<div class="md" data-testid="answer-text">' +
+        md(m.text) +
+        (st === 'streaming' ? '<span class="caret" aria-hidden="true"></span>' : '') +
+        '</div>';
+    if (st === 'done' && showCite && m.excerpts && m.excerpts.length)
+      h +=
+        '<div class="excerpts" data-testid="answer-excerpts">' +
+        m.excerpts
+          .map(
+            (x) =>
+              '<button class="excerpt" data-action="open-source" data-id="' +
+              x.docId +
+              '" data-value="' +
+              x.ci +
+              '" data-testid="answer-excerpt"><span class="ex-text">' +
+              esc(clip(x.text, 320)) +
+              '</span><span class="ex-src" data-testid="excerpt-source">' +
+              icon('file', 'sm') +
+              esc(x.doc) +
+              (x.client ? ' · ' + esc(x.client) : '') +
+              '</span></button>',
+          )
+          .join('') +
+        '</div>';
+    if (st === 'done' && m.grounding && state.settings.showGrounding)
+      h +=
+        '<div class="grounding" data-testid="grounding-meter" data-level="' +
+        m.grounding.level +
+        '"><span class="gbar"><i style="width:' +
+        m.grounding.pct +
+        '%"></i></span><span>Grounding: <strong data-testid="grounding-level">' +
+        m.grounding.level +
+        '</strong> · ' +
+        plural(m.grounding.passages, 'passage') +
+        ' from ' +
+        plural(m.grounding.docs, 'document') +
+        '</span></div>';
+    if (st === 'stopped')
+      h += '<div class="note" data-testid="stopped-note">' + icon('stop', 'sm') + 'Response stopped</div>';
+    if (st === 'error')
+      h +=
+        '<div class="note err" data-testid="error-note">' +
+        icon('info', 'sm') +
+        '<span>' +
+        esc(m.error || 'Something went wrong.') +
+        '</span><button class="btn sm" data-action="retry" data-id="' +
+        m.id +
+        '" data-testid="btn-retry">Retry</button></div>';
+    if (st === 'done' || st === 'stopped') {
+      h +=
+        '<div class="msg-actions" data-testid="message-actions"><button class="iconbtn sm" data-action="copy-msg" data-id="' +
+        m.id +
+        '" data-testid="btn-copy" aria-label="Copy answer" title="Copy">' +
+        icon('copy') +
+        '</button>' +
+        (isLast && !busy
+          ? '<button class="iconbtn sm" data-action="regenerate" data-id="' +
+            m.id +
+            '" data-testid="btn-regenerate" aria-label="Regenerate answer" title="Regenerate">' +
+            icon('refresh') +
+            '</button>'
+          : '') +
+        (caps.tts && m.text
+          ? '<button class="iconbtn sm" data-action="speak" data-id="' +
+            m.id +
+            '" data-testid="btn-read-aloud" aria-pressed="' +
+            (ui.speaking === m.id) +
+            '" aria-label="' +
+            (ui.speaking === m.id ? 'Stop reading' : 'Read aloud') +
+            '" title="Read aloud">' +
+            icon(ui.speaking === m.id ? 'stop' : 'speaker') +
+            '</button>'
+          : '') +
+        '<button class="iconbtn sm" data-action="feedback-up" data-id="' +
+        m.id +
+        '" aria-pressed="' +
+        (m.feedback === 'up') +
+        '" data-testid="btn-thumbs-up" aria-label="Helpful" title="Helpful">' +
+        icon('thumb') +
+        '</button>' +
+        '<button class="iconbtn sm" data-action="feedback-down" data-id="' +
+        m.id +
+        '" aria-pressed="' +
+        (m.feedback === 'down') +
+        '" data-testid="btn-thumbs-down" aria-label="Not helpful" title="Not helpful">' +
+        icon('thumb', 'flip') +
+        '</button>' +
+        (m.feedback === 'down' && m.feedbackReason
+          ? '<span class="fb-note" data-testid="feedback-reason">' + esc(m.feedbackReason) + '</span>'
+          : '') +
+        '</div>';
+      if (isLast && st === 'done' && m.followups && m.followups.length && (!agent || agent.followups !== false))
+        h +=
+          '<div class="followups" data-testid="followups">' +
+          m.followups
+            .map(
+              (f) =>
+                '<button class="chip" data-action="send-text" data-value="' +
+                esc(f.text) +
+                '" data-testid="followup-chip">' +
+                esc(f.label) +
+                '</button>',
+            )
+            .join('') +
+          '</div>';
+    }
+    return h + '</div></div>';
+  }
+  function patchMsg(chat, msg) {
+    if (!(route.name === 'chat' && route.id === chat.id)) return;
+    const el = document.querySelector('[data-message-id="' + msg.id + '"]');
+    if (!el) return;
+    el.outerHTML = msgHtml(chat, msg, chat.messages.indexOf(msg));
+    if (ui.stick) {
+      const t = $('#thread');
+      if (t) t.scrollTop = t.scrollHeight;
+    }
+  }
+  function refreshSpeak() {
+    if (route.name === 'chat') render();
+  }
+
+  /* =================== Login =================== */
+  function viewLogin() {
+    const L = ui.login,
+      e = L.errors;
+    const locked = L.lockUntil > now();
+    const secs = Math.ceil((L.lockUntil - now()) / 1000);
+    return (
+      '<div class="login" data-testid="page-login"><section class="login-art"><div class="aurora" aria-hidden="true"></div><div class="brand-mini">' +
+      logoSvg() +
+      'ERP Consultant Copilot</div>' +
+      '<div><h2>One agent per client. Every answer traced to its source.</h2><ul><li>' +
+      icon('bot') +
+      'Build agents from charts of accounts, mappings and SOPs</li><li>' +
+      icon('spark') +
+      'Ask in plain language and get cited answers</li><li>' +
+      icon('shield') +
+      'Check mapping files for gaps before go-live</li></ul></div><p class="muted" style="font-size:.84rem">Practice environment for QA automation. Data stays in this browser.</p></section>' +
+      '<section class="login-form-wrap"><form class="login-form" data-form="login" novalidate data-testid="login-form"><h1 data-testid="page-title">Sign in</h1><p class="muted" style="margin-top:6px">Welcome back. Sign in to your workspace.</p>' +
+      (locked
+        ? '<div class="banner" role="alert" data-testid="login-lockout">Too many failed attempts. Try again in ' +
+          secs +
+          ' seconds.</div>'
+        : L.banner
+          ? '<div class="banner" role="alert" data-testid="login-error-banner">' + esc(L.banner) + '</div>'
+          : '') +
+      '<label class="lbl" for="login-email">Email</label><input class="inp' +
+      (e.email ? ' invalid' : '') +
+      '" id="login-email" name="email" type="email" autocomplete="username" value="' +
+      esc(L.email) +
+      '" aria-invalid="' +
+      !!e.email +
+      '" aria-describedby="err-email" data-testid="input-email"><div class="err" id="err-email" data-testid="error-email">' +
+      esc(e.email || '') +
+      '</div>' +
+      '<label class="lbl" for="login-password">Password</label><div class="pw-wrap"><input class="inp' +
+      (e.password ? ' invalid' : '') +
+      '" id="login-password" name="password" type="' +
+      (L.showPw ? 'text' : 'password') +
+      '" autocomplete="current-password" aria-invalid="' +
+      !!e.password +
+      '" aria-describedby="err-password" data-testid="input-password"><button type="button" data-action="toggle-password" data-testid="btn-toggle-password" aria-label="' +
+      (L.showPw ? 'Hide password' : 'Show password') +
+      '">' +
+      (L.showPw ? 'Hide' : 'Show') +
+      '</button></div>' +
+      '<div class="err" id="err-password" data-testid="error-password">' +
+      esc(e.password || '') +
+      '</div>' +
+      (L.capsOn ? '<div class="banner warn" data-testid="caps-lock-warning">Caps Lock is on</div>' : '') +
+      '<div class="login-row"><label class="check"><input type="checkbox" name="remember" ' +
+      (L.remember ? 'checked' : '') +
+      ' data-testid="checkbox-remember"> Keep me signed in</label><button type="button" class="link-btn" data-action="forgot" data-testid="link-forgot-password">Forgot password?</button></div>' +
+      '<button type="submit" class="btn primary block" style="margin-top:18px;padding:11px" data-testid="btn-login" ' +
+      (L.loading || locked ? 'disabled' : '') +
+      '>' +
+      (L.loading ? 'Signing in…' : 'Sign in') +
+      '</button>' +
+      '<div class="hint" data-testid="demo-credentials">Demo login: <code>' +
+      DEMO.email +
+      '</code> / <code>' +
+      DEMO.password +
+      '</code></div></form></section></div>'
+    );
+  }
+
+  /* =================== Agents =================== */
+  function agentStats(a) {
+    const chats = state.chats.filter((c) => c.agentId === a.id);
+    return { docs: agentDocs(a.id).length, chats: chats.length };
+  }
+  function filteredAgents() {
+    const q = ui.agentQ.trim().toLowerCase();
+    const l = state.agents.filter(
+      (a) =>
+        (!q || a.name.toLowerCase().includes(q) || a.client.toLowerCase().includes(q)) &&
+        (ui.agentSource === 'all' || a.source === ui.agentSource),
+    );
+    const s = ui.agentSort;
+    l.sort((a, b) =>
+      s === 'name'
+        ? a.name.localeCompare(b.name)
+        : s === 'oldest'
+          ? a.createdAt - b.createdAt
+          : s === 'docs'
+            ? agentDocs(b.id).length - agentDocs(a.id).length
+            : b.createdAt - a.createdAt,
+    );
+    return l;
+  }
+  function agentGrid() {
+    const l = filteredAgents();
+    const cards = l
+      .map((a) => {
+        const s = agentStats(a);
+        return (
+          '<article class="card agent-card" data-testid="agent-card" data-agent-id="' +
+          a.id +
+          '"><div class="ac-top">' +
+          avatar(a, 'lg') +
+          '<div class="ac-id"><h3 data-testid="agent-name">' +
+          esc(a.name) +
+          '</h3><p data-testid="agent-client">' +
+          esc(a.client) +
+          '</p></div><button class="iconbtn sm" data-action="pin-agent" data-id="' +
+          a.id +
+          '" aria-pressed="' +
+          !!a.pinned +
+          '" data-testid="btn-pin-agent" aria-label="' +
+          (a.pinned ? 'Unpin agent' : 'Pin agent') +
+          '">' +
+          icon('star') +
+          '</button></div>' +
+          '<p class="ac-desc" data-testid="agent-description">' +
+          esc(a.description || a.instructions || 'No description yet.') +
+          '</p><div class="ac-mig" data-testid="agent-migration"><span>' +
+          esc(a.source) +
+          '</span>' +
+          icon('arrow', 'sm') +
+          '<span>' +
+          esc(a.target) +
+          '</span></div>' +
+          '<div class="ac-stats"><span data-testid="agent-doc-count">' +
+          plural(s.docs, 'document') +
+          '</span><span data-testid="agent-chat-count">' +
+          plural(s.chats, 'chat') +
+          '</span><span>' +
+          (a.tone === 'detailed' ? 'Detailed' : 'Concise') +
+          '</span></div>' +
+          '<div class="ac-actions"><button class="btn primary sm" data-action="start-agent-chat" data-id="' +
+          a.id +
+          '" data-testid="btn-chat-agent">' +
+          icon('arrow', 'sm') +
+          'Chat</button><a class="btn sm" href="#agent-' +
+          a.id +
+          '" data-testid="btn-manage-agent">Manage</a><button class="btn sm ghost" data-action="duplicate-agent" data-id="' +
+          a.id +
+          '" data-testid="btn-duplicate-agent">Duplicate</button>' +
+          (canDeleteAgent(a)
+            ? '<button class="btn sm ghost danger-text" data-action="delete-agent" data-id="' +
+              a.id +
+              '" data-testid="btn-delete-agent">Delete</button>'
+            : '') +
+          '</div></article>'
+        );
+      })
+      .join('');
+    return (
+      '<span class="count" id="agent-count" data-testid="agent-count">' +
+      plural(l.length, 'agent') +
+      '</span>' +
+      (l.length
+        ? '<div class="cards" data-testid="agent-list" style="margin-top:12px">' +
+          (canCreateAgent()
+            ? '<a class="new-card" href="#create-agent" data-testid="card-new-agent">' +
+              icon('plus', 'lg') +
+              '<span>Create a new agent</span></a>'
+            : '') +
+          cards +
+          '</div>'
+        : '<div class="empty" data-testid="empty-agents" style="margin-top:12px"><h2>' +
+          (state.agents.length ? 'No agents match your filters' : 'Create your first client agent') +
+          '</h2><p>' +
+          (state.agents.length
+            ? 'Clear the search or change the source filter.'
+            : 'Each agent answers questions from one client’s documents.') +
+          '</p>' +
+          (state.agents.length
+            ? '<button class="btn" data-action="clear-agent-filters" data-testid="btn-clear-filters">Clear filters</button>'
+            : '<a class="btn primary" href="#create-agent" data-testid="btn-create-first-agent">Create agent</a>') +
+          '</div>')
+    );
+  }
+  function viewAgents() {
+    return (
+      topbar('') +
+      '<div class="page" data-testid="page-agents"><div class="page-inner"><div class="page-head"><div><h1 data-testid="page-title">Agents</h1><p>One agent per client implementation. Each one answers from its own chart of accounts, mappings and SOPs.</p></div>' +
+      (canCreateAgent()
+        ? '<a class="btn primary" href="#create-agent" data-testid="btn-new-agent">' +
+          icon('plus', 'sm') +
+          'New agent</a>'
+        : '') +
+      '</div>' +
+      '<div class="toolbar"><label for="agent-search" class="visually-hidden">Search agents</label><input class="inp grow" type="search" id="agent-search" placeholder="Search by agent or client" value="' +
+      esc(ui.agentQ) +
+      '" data-testid="input-search-agents">' +
+      '<label for="agent-source" class="visually-hidden">Source system</label><select class="inp" id="agent-source" data-testid="select-source-filter"><option value="all">All source systems</option>' +
+      SOURCES.map((s) => '<option' + (ui.agentSource === s ? ' selected' : '') + '>' + s + '</option>').join('') +
+      '</select>' +
+      '<label for="agent-sort" class="visually-hidden">Sort</label><select class="inp" id="agent-sort" data-testid="select-sort-agents"><option value="newest"' +
+      (ui.agentSort === 'newest' ? ' selected' : '') +
+      '>Newest first</option><option value="oldest"' +
+      (ui.agentSort === 'oldest' ? ' selected' : '') +
+      '>Oldest first</option><option value="name"' +
+      (ui.agentSort === 'name' ? ' selected' : '') +
+      '>Name A–Z</option><option value="docs"' +
+      (ui.agentSort === 'docs' ? ' selected' : '') +
+      '>Most documents</option></select></div>' +
+      '<div id="agent-grid">' +
+      agentGrid() +
+      '</div></div></div>'
+    );
+  }
+
+  /* Shared agent fields */
+  function fieldErr(e, k, tid) {
+    return '<div class="err" data-testid="' + tid + '">' + esc(e[k] || '') + '</div>';
+  }
+  function basicsFields(v, e, p) {
+    return (
+      '<label class="lbl" for="' +
+      p +
+      '-name">Agent name</label><input class="inp' +
+      (e.name ? ' invalid' : '') +
+      '" id="' +
+      p +
+      '-name" name="name" maxlength="80" value="' +
+      esc(v.name || '') +
+      '" placeholder="e.g. Acme Manufacturing Copilot" data-testid="input-agent-name">' +
+      fieldErr(e, 'name', 'error-agent-name') +
+      '<label class="lbl" for="' +
+      p +
+      '-client">Client name</label><input class="inp' +
+      (e.client ? ' invalid' : '') +
+      '" id="' +
+      p +
+      '-client" name="client" maxlength="80" value="' +
+      esc(v.client || '') +
+      '" data-testid="input-client-name">' +
+      fieldErr(e, 'client', 'error-client-name') +
+      '<div class="grid2"><div><label class="lbl" for="' +
+      p +
+      '-source">Source system</label><select class="inp' +
+      (e.source ? ' invalid' : '') +
+      '" id="' +
+      p +
+      '-source" name="source" data-testid="select-source"><option value="">Select source system</option>' +
+      SOURCES.map((s) => '<option' + (v.source === s ? ' selected' : '') + '>' + s + '</option>').join('') +
+      '</select>' +
+      fieldErr(e, 'source', 'error-source') +
+      '</div>' +
+      '<div><label class="lbl" for="' +
+      p +
+      '-target">Target ERP</label><select class="inp" id="' +
+      p +
+      '-target" name="target" data-testid="select-target">' +
+      TARGETS.map((s) => '<option' + ((v.target || 'NetSuite') === s ? ' selected' : '') + '>' + s + '</option>').join(
+        '',
+      ) +
+      '</select></div></div>' +
+      '<span class="lbl">Color</span><div class="swatches" role="radiogroup" aria-label="Agent color">' +
+      COLORS.map(
+        (c) =>
+          '<label class="swatch" title="' +
+          c.label +
+          '"><input type="radio" name="color" value="' +
+          c.id +
+          '" ' +
+          ((v.color || 'cyan') === c.id ? 'checked' : '') +
+          ' aria-label="' +
+          c.label +
+          '" data-testid="color-' +
+          c.id +
+          '"><span style="--c:' +
+          c.hex +
+          '"></span></label>',
+      ).join('') +
+      '</div>'
+    );
+  }
+  function behaviorFields(v, e, p) {
+    return (
+      '<label class="lbl" for="' +
+      p +
+      '-desc">Short description <span class="opt">(optional)</span></label><textarea class="inp' +
+      (e.description ? ' invalid' : '') +
+      '" id="' +
+      p +
+      '-desc" name="description" maxlength="300" rows="2" data-counter="' +
+      p +
+      '-desc-c" data-max="300" data-testid="input-description" style="min-height:60px">' +
+      esc(v.description || '') +
+      '</textarea><div class="help"><span>Used to draft instructions.</span><span id="' +
+      p +
+      '-desc-c" data-testid="description-count">' +
+      (v.description || '').length +
+      '/300</span></div>' +
+      fieldErr(e, 'description', 'error-description') +
+      '<div style="display:flex;align-items:flex-end;justify-content:space-between;gap:10px"><label class="lbl" for="' +
+      p +
+      '-ins">Instructions</label><button type="button" class="btn sm" data-action="gen-instructions" data-value="' +
+      p +
+      '" data-testid="btn-generate-instructions" ' +
+      (ui.genLoading ? 'disabled' : '') +
+      '>' +
+      icon('wand', 'sm') +
+      (ui.genLoading ? 'Generating…' : 'Generate with AI') +
+      '</button></div>' +
+      '<textarea class="inp' +
+      (e.instructions ? ' invalid' : '') +
+      '" id="' +
+      p +
+      '-ins" name="instructions" maxlength="1000" rows="6" data-counter="' +
+      p +
+      '-ins-c" data-max="1000" data-testid="input-instructions">' +
+      esc(v.instructions || '') +
+      '</textarea><div class="help"><span>Tell the agent what to focus on and how to answer.</span><span id="' +
+      p +
+      '-ins-c" data-testid="instructions-count">' +
+      (v.instructions || '').length +
+      '/1000</span></div>' +
+      fieldErr(e, 'instructions', 'error-instructions') +
+      '<span class="lbl">Answer style</span><div class="radios"><label><input type="radio" name="tone" value="concise" ' +
+      (v.tone !== 'detailed' ? 'checked' : '') +
+      ' data-testid="radio-tone-concise"> Concise (up to 3 excerpts)</label><label><input type="radio" name="tone" value="detailed" ' +
+      (v.tone === 'detailed' ? 'checked' : '') +
+      ' data-testid="radio-tone-detailed"> Detailed (up to 5 excerpts)</label></div>' +
+      '<label class="lbl" for="' +
+      p +
+      '-cr">Creativity <span class="opt" id="' +
+      p +
+      '-cr-v" data-testid="creativity-value">' +
+      (v.creativity != null ? v.creativity : 20) +
+      '</span></label><input type="range" id="' +
+      p +
+      '-cr" name="creativity" min="0" max="100" step="5" value="' +
+      (v.creativity != null ? v.creativity : 20) +
+      '" data-out="' +
+      p +
+      '-cr-v" data-testid="slider-creativity"><div class="help"><span>Literal</span><span>Exploratory (Nova Live only)</span></div>' +
+      '<div style="margin-top:10px">' +
+      switchRow(
+        'kbOnly',
+        'Answer only from the knowledge base',
+        'When off, the agent can give general guidance if documents don’t cover a question.',
+        v.kbOnly !== false,
+        'switch-kb-only',
+      ) +
+      switchRow(
+        'citations',
+        'Show sources with every answer',
+        'Displays the cited excerpts under each answer.',
+        v.citations !== false,
+        'switch-citations',
+      ) +
+      switchRow(
+        'followups',
+        'Suggest follow-up questions',
+        'Shows up to 3 suggested next questions.',
+        v.followups !== false,
+        'switch-followups',
+      ) +
+      '</div>'
+    );
+  }
+  function switchRow(name, title, desc, checked, tid, action) {
+    return (
+      '<div class="switch-row"><div class="sr-text"><span>' +
+      title +
+      '</span><small>' +
+      desc +
+      '</small></div><span class="switch"><input type="checkbox" role="switch" name="' +
+      name +
+      '" ' +
+      (checked ? 'checked' : '') +
+      (action ? ' data-action="' + action + '"' : '') +
+      ' aria-label="' +
+      esc(title) +
+      '" data-testid="' +
+      tid +
+      '"><span></span></span></div>'
+    );
+  }
+  function startersFields(v, e, p) {
+    const st = (v.starters || []).concat(['', '', '', '']).slice(0, 4);
+    return (
+      '<span class="lbl">Conversation starters <span class="opt">(optional, up to 4)</span></span>' +
+      st
+        .map(
+          (s, i) =>
+            '<input class="inp' +
+            (e['starter' + i] ? ' invalid' : '') +
+            '" name="starter' +
+            i +
+            '" maxlength="140" value="' +
+            esc(s) +
+            '" placeholder="e.g. How are intercompany transfers recorded?" data-testid="input-starter-' +
+            (i + 1) +
+            '" style="margin-bottom:8px" aria-label="Starter ' +
+            (i + 1) +
+            '">' +
+            fieldErr(e, 'starter' + i, 'error-starter-' + (i + 1)),
+        )
+        .join('')
+    );
+  }
+  function readAgentForm(form, base) {
+    const v = Object.assign({}, base || {});
+    const g = (n) => form.elements[n];
+    ['name', 'client', 'source', 'target', 'description', 'instructions'].forEach((n) => {
+      if (g(n)) v[n] = String(g(n).value || '').trim();
+    });
+    if (g('color')) {
+      const c = form.querySelector('input[name=color]:checked');
+      if (c) v.color = c.value;
+    }
+    if (g('tone')) {
+      const t = form.querySelector('input[name=tone]:checked');
+      if (t) v.tone = t.value;
+    }
+    if (g('creativity')) v.creativity = +g('creativity').value;
+    ['kbOnly', 'citations', 'followups'].forEach((n) => {
+      if (g(n)) v[n] = g(n).checked;
+    });
+    if (g('starter0')) {
+      v.starters = [0, 1, 2, 3].map((i) => String(g('starter' + i).value || '').trim());
+    }
+    return v;
+  }
+  function validateAgent(v, id, step) {
+    const e = {};
+    const all = step == null;
+    if (all || step === 0) {
+      if (!v.name) e.name = 'Agent name is required';
+      else if (v.name.length < 3) e.name = 'Agent name must be at least 3 characters';
+      else if (v.name.length > 60) e.name = 'Agent name must be 60 characters or fewer';
+      else if (state.agents.some((a) => a.id !== id && a.name.toLowerCase() === v.name.toLowerCase()))
+        e.name = 'An agent with this name already exists';
+      if (!v.client) e.client = 'Client name is required';
+      else if (v.client.length < 2) e.client = 'Client name must be at least 2 characters';
+      if (!v.source) e.source = 'Select a source system';
+    }
+    if (all || step === 1) {
+      if (!v.instructions) e.instructions = 'Add instructions, or click Generate with AI';
+      else if (v.instructions.length < 20) e.instructions = 'Instructions must be at least 20 characters';
+      if ((v.description || '').length > 300) e.description = 'Description must be 300 characters or fewer';
+    }
+    if (all || step === 2) {
+      (v.starters || []).forEach((s, i) => {
+        if (s && s.length < 8) e['starter' + i] = 'Starters must be at least 8 characters';
+        else if (s && s.length > 120) e['starter' + i] = 'Starters must be 120 characters or fewer';
+      });
+      const f = (v.starters || []).filter(Boolean).map((s) => s.toLowerCase());
+      f.forEach((s, i) => {
+        if (f.indexOf(s) !== i)
+          e['starter' + v.starters.map((x) => x.toLowerCase()).lastIndexOf(s)] = 'This starter is a duplicate';
+      });
+    }
+    return e;
+  }
+
+  /* Builder (wizard) */
+  function viewBuilder() {
+    if (!ui.builder)
+      ui.builder = {
+        step: 0,
+        values: {
+          target: 'NetSuite',
+          color: 'cyan',
+          tone: 'concise',
+          creativity: 20,
+          kbOnly: true,
+          citations: true,
+          followups: true,
+          starters: [],
+        },
+        errors: {},
+        files: [],
+      };
+    const b = ui.builder,
+      v = b.values,
+      e = b.errors;
+    const steps = ['Basics', 'Behavior', 'Knowledge', 'Review'];
+    let body = '';
+    if (b.step === 0)
+      body =
+        '<h2>Who is this agent for?</h2><p class="card-sub">Name the agent and the migration it supports.</p>' +
+        basicsFields(v, e, 'b');
+    else if (b.step === 1)
+      body =
+        '<h2>How should it answer?</h2><p class="card-sub">Instructions shape every answer. Generate a draft, then edit it.</p>' +
+        behaviorFields(v, e, 'b');
+    else if (b.step === 2)
+      body =
+        '<h2>Give it knowledge</h2><p class="card-sub">Add starter questions and upload project documents. You can add more later.</p>' +
+        startersFields(v, e, 'b') +
+        '<span class="lbl">Documents <span class="opt">(optional)</span></span><label class="dropzone" for="builder-file" id="builder-drop" data-drop="builder" data-testid="builder-dropzone">' +
+        icon('upload', 'lg') +
+        '<strong>Drop files here or click to browse</strong><small>.txt, .csv, .md or .json · up to 1 MB each</small></label><input type="file" id="builder-file" class="visually-hidden" multiple accept=".txt,.csv,.md,.json" data-testid="input-builder-file">' +
+        '<div class="queue" data-testid="builder-queue">' +
+        b.files
+          .map(
+            (f, i) =>
+              '<div data-testid="queued-file">' +
+              icon('file', 'sm') +
+              '<span style="flex:1">' +
+              esc(f.name) +
+              '</span><span class="muted">' +
+              fmtSize(f.size) +
+              '</span><button type="button" class="iconbtn sm" data-action="unqueue" data-value="' +
+              i +
+              '" aria-label="Remove ' +
+              esc(f.name) +
+              '" data-testid="btn-remove-queued">' +
+              icon('x') +
+              '</button></div>',
+          )
+          .join('') +
+        '</div>';
+    else
+      body =
+        '<h2>Review and create</h2><p class="card-sub">Check the details. You can change everything later in Configuration.</p><dl class="review" data-testid="builder-review"><dt>Agent</dt><dd data-testid="review-name">' +
+        esc(v.name) +
+        '</dd><dt>Client</dt><dd data-testid="review-client">' +
+        esc(v.client) +
+        '</dd><dt>Migration</dt><dd data-testid="review-migration">' +
+        esc(v.source) +
+        ' to ' +
+        esc(v.target) +
+        '</dd><dt>Answer style</dt><dd>' +
+        (v.tone === 'detailed' ? 'Detailed' : 'Concise') +
+        ', creativity ' +
+        v.creativity +
+        '</dd><dt>Instructions</dt><dd>' +
+        esc(v.instructions) +
+        '</dd><dt>Starters</dt><dd>' +
+        esc((v.starters || []).filter(Boolean).join('\n') || 'None') +
+        '</dd><dt>Documents</dt><dd data-testid="review-docs">' +
+        (b.files.length ? esc(b.files.map((f) => f.name).join(', ')) : 'None') +
+        '</dd></dl>';
+    return (
+      topbar(
+        '<a href="#agents" class="btn ghost sm" data-testid="link-back-agents">' + icon('left', 'sm') + 'Agents</a>',
+      ) +
+      '<div class="page" data-testid="page-builder"><div class="page-inner" style="max-width:760px"><div class="page-head"><div><h1 data-testid="page-title">Create an agent</h1><p>Set up a client agent in four steps.</p></div></div>' +
+      '<div class="stepper" data-testid="builder-steps">' +
+      steps
+        .map(
+          (s, i) =>
+            '<div class="step' +
+            (i < b.step ? ' done' : '') +
+            (i === b.step ? ' cur' : '') +
+            '" data-testid="builder-step" ' +
+            (i === b.step ? 'aria-current="step"' : '') +
+            '><span>' +
+            (i < b.step ? icon('check', 'sm') : i + 1) +
+            '</span>' +
+            s +
+            '</div>',
+        )
+        .join('') +
+      '</div>' +
+      '<form class="card" data-form="builder" novalidate data-testid="builder-form">' +
+      body +
+      '<div class="row-end" style="margin-top:22px"><button type="button" class="btn ghost" data-action="cancel-builder" data-testid="btn-builder-cancel">Cancel</button>' +
+      (b.step > 0
+        ? '<button type="button" class="btn" data-action="builder-back" data-testid="btn-builder-back">Back</button>'
+        : '') +
+      (b.step < 3
+        ? '<button type="submit" class="btn primary" data-testid="btn-builder-next">Next</button>'
+        : '<button type="submit" class="btn primary" data-testid="btn-builder-create">' +
+          icon('check', 'sm') +
+          'Create agent</button>') +
+      '</div></form></div></div>'
+    );
+  }
+
+  /* Agent detail */
+  function agentAnalytics(a) {
+    const qs = [];
+    state.chats
+      .filter((c) => c.agentId === a.id)
+      .forEach((c) =>
+        c.messages.forEach((m, i) => {
+          if (m.role === 'assistant') {
+            const u = c.messages[i - 1];
+            qs.push({
+              q: u ? u.text : '',
+              ts: m.ts,
+              kind: m.kind,
+              feedback: m.feedback,
+              excerpts: m.excerpts || [],
+              chatId: c.id,
+            });
+          }
+        }),
+      );
+    const days = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date();
+      d.setHours(0, 0, 0, 0);
+      d.setDate(d.getDate() - i);
+      const s = d.getTime();
+      days.push({
+        label: d.toLocaleDateString(undefined, { weekday: 'short' }),
+        n: qs.filter((x) => x.ts >= s && x.ts < s + DAY).length,
+      });
+    }
+    const up = qs.filter((x) => x.feedback === 'up').length,
+      down = qs.filter((x) => x.feedback === 'down').length;
+    const cites = {};
+    qs.forEach((x) =>
+      x.excerpts.forEach((e) => {
+        cites[e.doc] = (cites[e.doc] || 0) + 1;
+      }),
+    );
+    return {
+      qs,
+      days,
+      up,
+      down,
+      helpful: up + down ? Math.round((up / (up + down)) * 100) : null,
+      gaps: qs.filter((x) => x.kind === 'no-match'),
+      answered: qs.filter((x) => x.kind === 'answer').length,
+      top: Object.entries(cites)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5),
+    };
+  }
+  function viewAgent(r) {
+    const a = getAgent(r.id);
+    if (!a) return viewNotFound('Agent not found', 'It may have been deleted.');
+    const docs = agentDocs(a.id);
+    const tab = r.tab;
+    const tabs = [
+      ['overview', 'Overview', 'agent-' + a.id, 'tab-overview'],
+      ['knowledge', 'Knowledge', 'agent-' + a.id + '-knowledge', 'tab-knowledge'],
+      ['config', 'Configuration', 'agent-' + a.id + '-config', 'tab-config'],
+      ['analytics', 'Analytics', 'agent-' + a.id + '-analytics', 'tab-analytics'],
+    ];
+    let content = '';
+    if (tab === 'overview') {
+      const an = agentAnalytics(a);
+      const chats = myChats()
+        .filter((c) => c.agentId === a.id)
+        .sort((x, y) => y.updatedAt - x.updatedAt)
+        .slice(0, 5);
+      content =
+        '<div class="stats" data-testid="agent-stats"><div class="stat"><b data-testid="stat-docs">' +
+        docs.length +
+        '</b><span>Documents</span></div><div class="stat"><b data-testid="stat-passages">' +
+        docs.reduce((s, d) => s + chunkDoc(d).length, 0) +
+        '</b><span>Searchable passages</span></div><div class="stat"><b data-testid="stat-chats">' +
+        state.chats.filter((c) => c.agentId === a.id).length +
+        '</b><span>Chats</span></div><div class="stat"><b data-testid="stat-questions">' +
+        an.qs.length +
+        '</b><span>Questions answered</span></div><div class="stat"><b data-testid="stat-helpful">' +
+        (an.helpful == null ? '–' : an.helpful + '%') +
+        '</b><span>Rated helpful</span></div></div>' +
+        '<div class="two"><div class="stack"><section class="card"><h2>Instructions</h2><p style="white-space:pre-wrap;margin-top:10px;color:var(--muted)" data-testid="agent-instructions">' +
+        esc(a.instructions) +
+        '</p></section><section class="card"><h2>Conversation starters</h2><div class="followups" style="margin-top:12px" data-testid="agent-starters">' +
+        ((a.starters || []).length
+          ? a.starters
+              .map(
+                (s) =>
+                  '<button class="chip" data-action="agent-starter" data-id="' +
+                  a.id +
+                  '" data-value="' +
+                  esc(s) +
+                  '" data-testid="agent-starter-chip">' +
+                  esc(s) +
+                  '</button>',
+              )
+              .join('')
+          : '<span class="muted">No starters yet. Add them in Configuration.</span>') +
+        '</div></section></div>' +
+        '<section class="card"><h2>Recent chats</h2><div class="list-rows" style="margin-top:8px" data-testid="agent-recent-chats">' +
+        (chats.length
+          ? chats
+              .map(
+                (c) =>
+                  '<div><a href="#chat-' +
+                  c.id +
+                  '" style="flex:1">' +
+                  esc(c.title) +
+                  '</a><span class="muted" style="font-size:.84rem">' +
+                  fmtAgo(c.updatedAt) +
+                  '</span></div>',
+              )
+              .join('')
+          : '<div class="muted">No chats yet.</div>') +
+        '</div></section></div>';
+    } else if (tab === 'knowledge') content = knowledgePanel(a.id);
+    else if (tab === 'config') {
+      const c = ui.cfg && ui.cfg.id === a.id ? ui.cfg : { values: a, errors: {} };
+      content =
+        '<div class="two"><form class="card" data-form="agent-config" data-id="' +
+        a.id +
+        '" novalidate data-testid="config-form"><h2>Agent settings</h2>' +
+        basicsFields(c.values, c.errors, 'c') +
+        behaviorFields(c.values, c.errors, 'c') +
+        startersFields(c.values, c.errors, 'c') +
+        '<div class="row-end" style="margin-top:20px"><button type="button" class="btn" data-action="discard-config" data-testid="btn-discard-config">Discard changes</button><button type="submit" class="btn primary" data-testid="btn-save-config">Save changes</button></div></form>' +
+        '<div class="stack"><section class="card"><h2>Duplicate</h2><p class="card-sub">Copy this agent’s settings and documents to start a similar client.</p><button class="btn block" style="margin-top:12px" data-action="duplicate-agent" data-id="' +
+        a.id +
+        '" data-testid="btn-duplicate-config">' +
+        icon('duplicate', 'sm') +
+        'Duplicate agent</button></section>' +
+        '<section class="card" style="border-color:color-mix(in srgb,var(--danger) 35%,var(--border))"><h2 style="color:var(--danger)">Danger zone</h2><p class="card-sub">Clearing chats keeps the agent and its documents.</p><button class="btn block danger-text" style="margin-top:12px" data-action="clear-agent-chats" data-id="' +
+        a.id +
+        '" data-testid="btn-clear-agent-chats">Clear all chats</button><p class="card-sub" style="margin-top:14px">Deleting removes the agent, its documents and chats.</p><button class="btn block danger" style="margin-top:10px" data-action="delete-agent" data-id="' +
+        a.id +
+        '" data-testid="btn-delete-agent-config">Delete agent</button></section></div></div>';
+    } else {
+      const an = agentAnalytics(a);
+      const max = Math.max(1, ...an.days.map((d) => d.n));
+      content =
+        '<div class="stats"><div class="stat"><b data-testid="an-total">' +
+        an.qs.length +
+        '</b><span>Questions</span></div><div class="stat"><b data-testid="an-answered">' +
+        an.answered +
+        '</b><span>Answered from documents</span></div><div class="stat"><b data-testid="an-gaps">' +
+        an.gaps.length +
+        '</b><span>Knowledge gaps</span></div><div class="stat"><b data-testid="an-up">' +
+        an.up +
+        ' / ' +
+        an.down +
+        '</b><span>Helpful / not helpful</span></div></div>' +
+        '<div class="two"><section class="card"><h2>Questions in the last 7 days</h2><div class="bars" data-testid="an-chart">' +
+        an.days
+          .map(
+            (d) =>
+              '<div class="bar-col" data-testid="an-bar"><b>' +
+              d.n +
+              '</b><i style="height:' +
+              Math.round((d.n / max) * 100) +
+              '%"></i><span>' +
+              d.label +
+              '</span></div>',
+          )
+          .join('') +
+        '</div></section>' +
+        '<section class="card"><h2>Most cited documents</h2><div class="list-rows" style="margin-top:8px" data-testid="an-top-docs">' +
+        (an.top.length
+          ? an.top
+              .map(
+                (t) =>
+                  '<div><span style="flex:1">' + esc(t[0]) + '</span><span class="badge">' + t[1] + '</span></div>',
+              )
+              .join('')
+          : '<div class="muted">No citations yet.</div>') +
+        '</div></section></div>' +
+        '<section class="card" style="margin-top:14px"><h2>Knowledge gaps</h2><p class="card-sub">Questions the agent couldn’t answer from its documents. Upload a document that covers them.</p><div class="list-rows" style="margin-top:8px" data-testid="an-gap-list">' +
+        (an.gaps.length
+          ? an.gaps
+              .map(
+                (g) =>
+                  '<div data-testid="an-gap-item"><span style="flex:1">' +
+                  esc(g.q) +
+                  '</span><a class="btn sm" href="#agent-' +
+                  a.id +
+                  '-knowledge">Add document</a></div>',
+              )
+              .join('')
+          : '<div class="muted">No gaps found. Every question was answered from documents.</div>') +
+        '</div></section>';
+    }
+    return (
+      topbar(
+        '<a href="#agents" class="btn ghost sm" data-testid="link-back-agents">' + icon('left', 'sm') + 'Agents</a>',
+      ) +
+      '<div class="page" data-testid="page-agent"><div class="page-inner">' +
+      '<div class="agent-hero">' +
+      avatar(a, 'xl') +
+      '<div style="flex:1;min-width:220px"><h1 data-testid="agent-title">' +
+      esc(a.name) +
+      '</h1><p data-testid="agent-subtitle">' +
+      esc(a.client) +
+      ' · ' +
+      esc(a.source) +
+      ' to ' +
+      esc(a.target) +
+      '</p></div><button class="btn" data-action="pin-agent" data-id="' +
+      a.id +
+      '" aria-pressed="' +
+      !!a.pinned +
+      '" data-testid="btn-pin-agent-detail">' +
+      icon('star', 'sm') +
+      (a.pinned ? 'Pinned' : 'Pin') +
+      '</button><button class="btn primary" data-action="start-agent-chat" data-id="' +
+      a.id +
+      '" data-testid="btn-start-chat">' +
+      icon('arrow', 'sm') +
+      'Start chat</button></div>' +
+      '<nav class="tabs" role="tablist" aria-label="Agent sections">' +
+      tabs
+        .map(
+          (t) =>
+            '<a role="tab" href="#' +
+            t[2] +
+            '" aria-selected="' +
+            (tab === t[0]) +
+            '" data-testid="' +
+            t[3] +
+            '">' +
+            t[1] +
+            (t[0] === 'knowledge' ? '<span class="badge" data-testid="kb-count">' + docs.length + '</span>' : '') +
+            '</a>',
+        )
+        .join('') +
+      '</nav>' +
+      content +
+      '</div></div>'
+    );
+  }
+
+  /* =================== Knowledge =================== */
+  function docTable(docs, opts) {
+    if (!docs.length)
+      return (
+        '<div class="empty" data-testid="empty-docs"><h2>' +
+        (opts.filtered ? 'No documents match these filters' : 'No documents yet') +
+        '</h2><p>' +
+        (opts.filtered
+          ? 'Clear the filters to see every document.'
+          : 'Upload a chart of accounts, mapping sheet or SOP so the agent can answer questions.') +
+        '</p></div>'
+      );
+    const sel = ui.kb.sel;
+    const allSel = opts.selectable && docs.every((d) => sel.has(d.id));
+    return (
+      '<div class="table-wrap"><table class="tbl" data-testid="doc-table"><thead><tr>' +
+      (opts.selectable
+        ? '<th><input type="checkbox" data-action="select-all-docs" aria-label="Select all documents" ' +
+          (allSel ? 'checked' : '') +
+          ' data-testid="checkbox-select-all"></th>'
+        : '') +
+      '<th>Name</th>' +
+      (opts.showAgent ? '<th>Agent</th>' : '') +
+      '<th>Type</th><th>Size</th><th>Passages</th><th>Added</th><th><span class="visually-hidden">Actions</span></th></tr></thead><tbody>' +
+      docs
+        .map((d) => {
+          const a = getAgent(d.agentId);
+          return (
+            '<tr data-testid="doc-row" data-doc-id="' +
+            d.id +
+            '">' +
+            (opts.selectable
+              ? '<td><input type="checkbox" data-action="select-doc" data-id="' +
+                d.id +
+                '" ' +
+                (sel.has(d.id) ? 'checked' : '') +
+                ' aria-label="Select ' +
+                esc(d.name) +
+                '" data-testid="checkbox-doc"></td>'
+              : '') +
+            '<td class="name" data-testid="doc-name">' +
+            esc(d.name) +
+            '</td>' +
+            (opts.showAgent
+              ? '<td data-testid="doc-agent">' + (a ? avatar(a, 'xs') + ' ' + esc(a.client) : '–') + '</td>'
+              : '') +
+            '<td><span class="type-tag" data-testid="doc-type">' +
+            esc(d.type.toUpperCase()) +
+            '</span></td><td data-testid="doc-size">' +
+            fmtSize(d.size) +
+            '</td><td data-testid="doc-chunks">' +
+            chunkDoc(d).length +
+            '</td><td>' +
+            fmtAgo(d.uploadedAt) +
+            '</td>' +
+            '<td><button class="btn sm ghost" data-action="view-doc" data-id="' +
+            d.id +
+            '" data-testid="btn-view-doc">View</button><button class="btn sm ghost" data-action="ask-doc" data-id="' +
+            d.id +
+            '" data-testid="btn-ask-doc">Ask</button><button class="btn sm ghost danger-text" data-action="delete-doc" data-id="' +
+            d.id +
+            '" data-testid="btn-delete-doc">Delete</button></td></tr>'
+          );
+        })
+        .join('') +
+      '</tbody></table></div>'
+    );
+  }
+  function uploadCard(agentId, dropId) {
+    if (!canUpload())
+      return '<section class="card"><h2>Upload documents</h2><p class="card-sub" data-testid="uploads-disabled">Your admin has turned off document uploads.</p></section>';
+    return (
+      '<section class="card"><h2>Upload documents</h2>' +
+      (agentId
+        ? ''
+        : '<label class="lbl" for="kb-upload-agent">Upload to agent</label><select class="inp" id="kb-upload-agent" data-testid="select-upload-agent">' +
+          state.agents
+            .map(
+              (a) =>
+                '<option value="' +
+                a.id +
+                '"' +
+                (ui.kb.uploadAgent === a.id ? ' selected' : '') +
+                '>' +
+                esc(a.name) +
+                '</option>',
+            )
+            .join('') +
+          '</select>') +
+      '<label class="dropzone" for="' +
+      dropId +
+      '-file" data-drop="' +
+      (agentId || 'global') +
+      '" data-testid="dropzone">' +
+      icon('upload', 'lg') +
+      '<strong>Drop files here or click to browse</strong><small>.txt, .csv, .md or .json · up to 1 MB each · ' +
+      MAX_DOCS +
+      ' per agent</small></label><input type="file" id="' +
+      dropId +
+      '-file" data-agent="' +
+      (agentId || '') +
+      '" class="visually-hidden kb-file" multiple accept=".txt,.csv,.md,.json" data-testid="input-file"></section>'
+    );
+  }
+  function pasteCard(agentId) {
+    const e = ui.pasteErr || {},
+      v = ui.pasteVal || {};
+    return (
+      '<section class="card"><h2>Add text</h2><form data-form="paste" data-agent="' +
+      (agentId || '') +
+      '" novalidate data-testid="paste-form"><label class="lbl" for="doc-title">Document title</label><input class="inp' +
+      (e.title ? ' invalid' : '') +
+      '" id="doc-title" name="title" value="' +
+      esc(v.title || '') +
+      '" placeholder="e.g. bank_reconciliation_sop" data-testid="input-doc-title">' +
+      fieldErr(e, 'title', 'error-doc-title') +
+      '<label class="lbl" for="doc-content">Content</label><textarea class="inp' +
+      (e.content ? ' invalid' : '') +
+      '" id="doc-content" name="content" rows="4" data-testid="input-doc-content">' +
+      esc(v.content || '') +
+      '</textarea>' +
+      fieldErr(e, 'content', 'error-doc-content') +
+      '<div class="row-end"><button type="submit" class="btn primary" data-testid="btn-add-doc">Add document</button></div></form></section>'
+    );
+  }
+  function knowledgePanel(agentId) {
+    const q = ui.agentKbQ.trim().toLowerCase();
+    const all = agentDocs(agentId);
+    const docs = all.filter((d) => !q || d.name.toLowerCase().includes(q)).sort((a, b) => b.uploadedAt - a.uploadedAt);
+    return (
+      '<div class="two" style="margin-bottom:14px">' +
+      uploadCard(agentId, 'agent-kb') +
+      pasteCard(agentId) +
+      '</div><section class="card"><div class="toolbar" style="justify-content:space-between"><h2>Documents (<span data-testid="doc-count">' +
+      all.length +
+      '</span>)</h2><input class="inp" type="search" id="agent-kb-filter" placeholder="Filter by file name" value="' +
+      esc(ui.agentKbQ) +
+      '" data-testid="input-doc-filter" aria-label="Filter documents"></div><div id="doc-slot">' +
+      docTable(docs, { filtered: !!q }) +
+      '</div></section>'
+    );
+  }
+  function globalDocs() {
+    const q = ui.kb.q.trim().toLowerCase();
+    return state.docs
+      .filter(
+        (d) =>
+          (ui.kb.agent === 'all' || d.agentId === ui.kb.agent) &&
+          (!q || d.name.toLowerCase().includes(q) || (d.content || '').toLowerCase().includes(q)),
+      )
+      .sort((a, b) => b.uploadedAt - a.uploadedAt);
+  }
+  function viewKnowledge() {
+    const docs = globalDocs();
+    const n = [...ui.kb.sel].filter((id) => getDoc(id)).length;
+    return (
+      topbar('') +
+      '<div class="page" data-testid="page-knowledge"><div class="page-inner"><div class="page-head"><div><h1 data-testid="page-title">Knowledge</h1><p>Every document across your agents. Agents only answer from their own documents; Ask mode searches all of them.</p></div></div>' +
+      '<div class="two" style="margin-bottom:14px">' +
+      uploadCard(null, 'global-kb') +
+      pasteCard(null) +
+      '</div>' +
+      '<section class="card"><div class="toolbar"><input class="inp grow" type="search" id="kb-search" placeholder="Search names and content" value="' +
+      esc(ui.kb.q) +
+      '" data-testid="input-kb-search" aria-label="Search documents"><select class="inp" id="kb-agent-filter" data-testid="select-kb-agent" aria-label="Filter by agent"><option value="all">All agents</option>' +
+      state.agents
+        .map(
+          (a) =>
+            '<option value="' +
+            a.id +
+            '"' +
+            (ui.kb.agent === a.id ? ' selected' : '') +
+            '>' +
+            esc(a.client) +
+            '</option>',
+        )
+        .join('') +
+      '</select>' +
+      '<span class="count" data-testid="kb-total">' +
+      plural(docs.length, 'document') +
+      '</span><button class="btn sm danger-text" data-action="bulk-delete" data-testid="btn-bulk-delete" ' +
+      (n ? '' : 'disabled') +
+      '>' +
+      icon('trash', 'sm') +
+      'Delete selected (<span data-testid="selected-count">' +
+      n +
+      '</span>)</button></div>' +
+      '<div id="kb-slot">' +
+      docTable(docs, { showAgent: true, selectable: true, filtered: !!(ui.kb.q || ui.kb.agent !== 'all') }) +
+      '</div></section></div></div>'
+    );
+  }
+
+  /* =================== AI tools =================== */
+  function viewTools(tab) {
+    const T = ui.tools;
+    if (!getAgent(T.agent)) T.agent = (state.agents[0] || {}).id || '';
+    const a = getAgent(T.agent);
+    const docs = a ? agentDocs(a.id) : [];
+    const tabs = [
+      ['mapper', 'Account mapper', 'tools', 'tab-tool-mapper'],
+      ['health', 'Mapping health check', 'tools-health', 'tab-tool-health'],
+      ['checklist', 'SOP checklist', 'tools-checklist', 'tab-tool-checklist'],
+      ['summarize', 'Summarizer', 'tools-summarize', 'tab-tool-summarize'],
+    ];
+    const agentSel =
+      '<label class="lbl" for="tool-agent">Agent</label><select class="inp" id="tool-agent" data-testid="select-tool-agent">' +
+      state.agents
+        .map(
+          (x) =>
+            '<option value="' + x.id + '"' + (x.id === T.agent ? ' selected' : '') + '>' + esc(x.name) + '</option>',
+        )
+        .join('') +
+      '</select>';
+    const docSel = (id, list, val, tid) =>
+      '<label class="lbl" for="' +
+      id +
+      '">Document</label><select class="inp" id="' +
+      id +
+      '" data-testid="' +
+      tid +
+      '"><option value="">Select a document</option>' +
+      list
+        .map(
+          (d) => '<option value="' + d.id + '"' + (d.id === val ? ' selected' : '') + '>' + esc(d.name) + '</option>',
+        )
+        .join('') +
+      '</select>';
+    let body = '';
+    if (!state.agents.length)
+      body =
+        '<div class="empty"><h2>Create an agent first</h2><p>Tools work on an agent’s documents.</p><a class="btn primary" href="#create-agent">Create agent</a></div>';
+    else if (tab === 'mapper') {
+      const r = T.mapResult,
+        br = T.batchResult;
+      body =
+        '<div class="two"><section class="card"><h2>Find the target account</h2><p class="card-sub">Fuzzy-matches a source account against the agent’s chart of accounts mapping.</p><form data-form="mapper" novalidate>' +
+        agentSel +
+        '<label class="lbl" for="map-q">Source account name</label><input class="inp" id="map-q" name="q" value="' +
+        esc(T.mapQ) +
+        '" placeholder="e.g. HDFC Current Acct" data-testid="input-map-account"><div class="err" data-testid="error-map-account">' +
+        esc(T.mapErr || '') +
+        '</div><div class="row-end"><button class="btn primary" data-testid="btn-map-account">' +
+        icon('swap', 'sm') +
+        'Suggest mapping</button></div></form>' +
+        (r
+          ? '<div style="margin-top:14px" data-testid="map-result">' +
+            (r.length
+              ? '<div class="table-wrap"><table class="tbl"><thead><tr><th>Source</th><th>Suggested target</th><th>Confidence</th></tr></thead><tbody>' +
+                r
+                  .map(
+                    (x) =>
+                      '<tr data-testid="map-row"><td>' +
+                      esc(x.source) +
+                      '</td><td class="name">' +
+                      esc(x.target) +
+                      '<div class="muted" style="font-size:.8rem;font-weight:400">' +
+                      esc(x.type) +
+                      '</div></td><td data-testid="map-confidence">' +
+                      x.conf +
+                      '%</td></tr>',
+                  )
+                  .join('') +
+                '</tbody></table></div>'
+              : '<div class="note" data-testid="map-no-result">No close match found in this agent’s account mappings.</div>') +
+            '</div>'
+          : '') +
+        '</section>' +
+        '<section class="card"><h2>Map a list</h2><p class="card-sub">Paste one account per line (up to 50).</p><form data-form="mapper-batch" novalidate><label class="lbl" for="map-batch">Accounts</label><textarea class="inp" id="map-batch" name="batch" rows="6" data-testid="input-map-batch">' +
+        esc(T.batch) +
+        '</textarea><div class="err" data-testid="error-map-batch">' +
+        esc(T.batchErr || '') +
+        '</div><div class="row-end">' +
+        (br
+          ? '<button type="button" class="btn" data-action="copy-batch" data-testid="btn-copy-batch">' +
+            icon('copy', 'sm') +
+            'Copy as CSV</button>'
+          : '') +
+        '<button class="btn primary" data-testid="btn-map-batch">Map all</button></div></form>' +
+        (br
+          ? '<div class="table-wrap" style="margin-top:12px"><table class="tbl" data-testid="batch-result"><thead><tr><th>Input</th><th>Best match</th><th>Target</th><th>Confidence</th></tr></thead><tbody>' +
+            br
+              .map(
+                (x) =>
+                  '<tr data-testid="batch-row"><td>' +
+                  esc(x.input) +
+                  '</td><td>' +
+                  esc(x.source || '–') +
+                  '</td><td class="name">' +
+                  esc(x.target || 'No match') +
+                  '</td><td>' +
+                  (x.conf ? x.conf + '%' : '–') +
+                  '</td></tr>',
+              )
+              .join('') +
+            '</tbody></table></div>'
+          : '') +
+        '</section></div>';
+    } else if (tab === 'health') {
+      const csvs = docs.filter((d) => d.type === 'csv');
+      const h = T.health;
+      body =
+        '<div class="two"><section class="card"><h2>Check a mapping file</h2><p class="card-sub">Finds blank cells, duplicate keys and rows with the wrong number of columns.</p><form data-form="health" novalidate>' +
+        agentSel +
+        docSel('health-doc', csvs, T.healthDoc, 'select-health-doc') +
+        '<div class="err" data-testid="error-health-doc">' +
+        esc(T.healthErr || '') +
+        '</div><div class="row-end"><button class="btn primary" data-testid="btn-run-health">' +
+        icon('shield', 'sm') +
+        'Run check</button></div></form></section>' +
+        '<section class="card" data-testid="health-report">' +
+        (h
+          ? '<div style="display:flex;gap:18px;align-items:center"><div class="score" style="--p:' +
+            h.score +
+            '"><b data-testid="health-score">' +
+            h.score +
+            '</b></div><div><h2 data-testid="health-doc-name">' +
+            esc(h.name) +
+            '</h2><p class="card-sub">' +
+            plural(h.rows, 'row') +
+            ' · ' +
+            plural(h.cols, 'column') +
+            ' · <span data-testid="health-issue-count">' +
+            plural(h.issues.length, 'issue') +
+            '</span></p></div></div>' +
+            (h.issues.length
+              ? '<div class="table-wrap" style="margin-top:14px"><table class="tbl"><thead><tr><th>Row</th><th>Severity</th><th>Issue</th></tr></thead><tbody>' +
+                h.issues
+                  .map(
+                    (i) =>
+                      '<tr data-testid="health-issue"><td>' +
+                      i.row +
+                      '</td><td><span class="sev ' +
+                      i.sev +
+                      '">' +
+                      i.sev +
+                      '</span></td><td class="wrap">' +
+                      esc(i.msg) +
+                      '</td></tr>',
+                  )
+                  .join('') +
+                '</tbody></table></div>'
+              : '<p class="note" style="margin-top:14px" data-testid="health-clean">' +
+                icon('check', 'sm') +
+                'No issues found.</p>')
+          : '<p class="muted">Run a check to see the report.</p>') +
+        '</section></div>';
+    } else if (tab === 'checklist') {
+      const d = getDoc(T.checkDoc);
+      const items = d ? checklistItems(d) : [];
+      const done = new Set(d ? state.checklists[d.id] || [] : []);
+      const pct = items.length ? Math.round((done.size / items.length) * 100) : 0;
+      body =
+        '<div class="two"><section class="card"><h2>Turn an SOP into a checklist</h2><p class="card-sub">Each rule in the document becomes an item you can tick off. Progress is saved.</p>' +
+        agentSel +
+        docSel('check-doc', docs, T.checkDoc, 'select-checklist-doc') +
+        '</section>' +
+        '<section class="card" data-testid="checklist">' +
+        (d
+          ? '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><h2>' +
+            esc(d.name) +
+            '</h2><button class="btn sm ghost" data-action="reset-checklist" data-id="' +
+            d.id +
+            '" data-testid="btn-reset-checklist">Reset</button></div><p class="card-sub" data-testid="checklist-progress">' +
+            done.size +
+            ' of ' +
+            items.length +
+            ' done (' +
+            pct +
+            '%)</p><div class="meter" style="margin:10px 0 6px"><i style="width:' +
+            pct +
+            '%"></i></div>' +
+            items
+              .map(
+                (s, i) =>
+                  '<label class="check-item' +
+                  (done.has(i) ? ' done' : '') +
+                  '" data-testid="checklist-item"><input type="checkbox" data-action="check-item" data-id="' +
+                  d.id +
+                  '" data-value="' +
+                  i +
+                  '" ' +
+                  (done.has(i) ? 'checked' : '') +
+                  '><span>' +
+                  esc(s) +
+                  '</span></label>',
+              )
+              .join('')
+          : '<p class="muted">Select a document to build its checklist.</p>') +
+        '</section></div>';
+    } else {
+      const s = T.summary;
+      body =
+        '<div class="two"><section class="card"><h2>Summarize a document</h2><p class="card-sub">Uses Nova Live when it’s selected and available, otherwise an offline summary.</p><form data-form="summarize" novalidate>' +
+        agentSel +
+        docSel('sum-doc', docs, T.sumDoc, 'select-summary-doc') +
+        '<div class="err" data-testid="error-summary-doc">' +
+        esc(T.sumErr || '') +
+        '</div><div class="row-end"><button class="btn primary" data-testid="btn-summarize" ' +
+        (T.sumLoading ? 'disabled' : '') +
+        '>' +
+        icon('spark', 'sm') +
+        (T.sumLoading ? 'Summarizing…' : 'Summarize') +
+        '</button></div></form></section>' +
+        '<section class="card" data-testid="summary-result">' +
+        (s
+          ? '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px"><span class="model-tag' +
+            (s.live ? ' live' : '') +
+            '" data-testid="summary-model">' +
+            (s.live ? 'LIVE' : 'LOCAL') +
+            '</span><button class="btn sm ghost" data-action="copy-summary" data-testid="btn-copy-summary">' +
+            icon('copy', 'sm') +
+            'Copy</button></div><div class="md" data-testid="summary-text">' +
+            md(s.text) +
+            '</div>'
+          : '<p class="muted">The summary appears here.</p>') +
+        '</section></div>';
+    }
+    return (
+      topbar('') +
+      '<div class="page" data-testid="page-tools"><div class="page-inner"><div class="page-head"><div><h1 data-testid="page-title">AI tools</h1><p>Focused helpers for migration work, run on an agent’s documents.</p></div></div><nav class="tabs" role="tablist" aria-label="Tools">' +
+      tabs
+        .map(
+          (t) =>
+            '<a role="tab" href="#' +
+            t[2] +
+            '" aria-selected="' +
+            (tab === t[0]) +
+            '" data-testid="' +
+            t[3] +
+            '">' +
+            t[1] +
+            '</a>',
+        )
+        .join('') +
+      '</nav>' +
+      body +
+      '</div></div>'
+    );
+  }
+
+  /* =================== Prompts =================== */
+  function viewPrompts() {
+    const q = ui.prompts.q.trim().toLowerCase();
+    const list = state.prompts
+      .filter(
+        (p) =>
+          (ui.prompts.cat === 'all' || p.category === ui.prompts.cat) &&
+          (!q || p.title.toLowerCase().includes(q) || p.text.toLowerCase().includes(q)),
+      )
+      .sort((a, b) => b.createdAt - a.createdAt);
+    return (
+      topbar('') +
+      '<div class="page" data-testid="page-prompts"><div class="page-inner"><div class="page-head"><div><h1 data-testid="page-title">Prompt library</h1><p>Save questions you ask often and reuse them in any chat.</p></div><button class="btn primary" data-action="new-prompt" data-testid="btn-new-prompt">' +
+      icon('plus', 'sm') +
+      'New prompt</button></div>' +
+      '<div class="toolbar"><input class="inp grow" type="search" id="prompt-search" placeholder="Search prompts" value="' +
+      esc(ui.prompts.q) +
+      '" data-testid="input-search-prompts" aria-label="Search prompts"><select class="inp" id="prompt-cat" data-testid="select-prompt-category" aria-label="Category"><option value="all">All categories</option>' +
+      PROMPT_CATS.map((c) => '<option' + (ui.prompts.cat === c ? ' selected' : '') + '>' + c + '</option>').join('') +
+      '</select><span class="count" data-testid="prompt-count">' +
+      plural(list.length, 'prompt') +
+      '</span></div>' +
+      (list.length
+        ? '<div class="cards" data-testid="prompt-list">' +
+          list
+            .map(
+              (p) =>
+                '<article class="card prompt-card" data-testid="prompt-card" data-prompt-id="' +
+                p.id +
+                '"><div style="display:flex;justify-content:space-between;gap:10px;align-items:start"><h3 data-testid="prompt-title" style="font-size:1rem">' +
+                esc(p.title) +
+                '</h3><span class="pill" data-testid="prompt-category">' +
+                esc(p.category) +
+                '</span></div><p data-testid="prompt-text">' +
+                esc(p.text) +
+                '</p><div class="ac-actions"><button class="btn primary sm" data-action="use-prompt" data-id="' +
+                p.id +
+                '" data-testid="btn-use-prompt">Use</button><button class="btn sm" data-action="edit-prompt" data-id="' +
+                p.id +
+                '" data-testid="btn-edit-prompt">Edit</button><button class="btn sm ghost danger-text" data-action="delete-prompt" data-id="' +
+                p.id +
+                '" data-testid="btn-delete-prompt">Delete</button></div></article>',
+            )
+            .join('') +
+          '</div>'
+        : '<div class="empty" data-testid="empty-prompts"><h2>' +
+          (state.prompts.length ? 'No prompts match' : 'No saved prompts yet') +
+          '</h2><p>' +
+          (state.prompts.length ? 'Try another search or category.' : 'Save a question you ask often.') +
+          '</p></div>') +
+      '</div></div>'
+    );
+  }
+
+  /* =================== Scheduled =================== */
+  function cadence(s) {
+    return s.frequency === 'daily'
+      ? 'Every day at ' + s.time
+      : s.frequency === 'weekly'
+        ? 'Every ' + DAYS[s.day] + ' at ' + s.time
+        : 'Monthly on day ' + s.dom + ' at ' + s.time;
+  }
+  function nextRun(s) {
+    const [hh, mm] = String(s.time || '09:00')
+      .split(':')
+      .map(Number);
+    const d = new Date();
+    d.setSeconds(0, 0);
+    d.setHours(hh, mm);
+    const n = new Date();
+    if (s.frequency === 'daily') {
+      if (d <= n) d.setDate(d.getDate() + 1);
+    } else if (s.frequency === 'weekly') {
+      d.setDate(d.getDate() + ((+s.day - d.getDay() + 7) % 7));
+      if (d <= n) d.setDate(d.getDate() + 7);
+    } else {
+      d.setDate(+s.dom || 1);
+      if (d <= n) d.setMonth(d.getMonth() + 1);
+    }
+    return d.getTime();
+  }
+  function viewScheduled() {
+    const list = state.schedules.slice().sort((a, b) => b.enabled - a.enabled || nextRun(a) - nextRun(b));
+    return (
+      topbar('') +
+      '<div class="page" data-testid="page-scheduled"><div class="page-inner"><div class="page-head"><div><h1 data-testid="page-title">Scheduled</h1><p>Recurring questions for your agents. Run them on demand here; each run opens as a chat.</p></div><button class="btn primary" data-action="new-schedule" data-testid="btn-new-schedule">' +
+      icon('plus', 'sm') +
+      'New schedule</button></div>' +
+      (list.length
+        ? '<div class="stack" data-testid="schedule-list">' +
+          list
+            .map((s) => {
+              const a = getAgent(s.agentId);
+              return (
+                '<article class="card sched" data-testid="schedule-card" data-schedule-id="' +
+                s.id +
+                '">' +
+                (a ? avatar(a, 'lg') : '') +
+                '<div class="s-main"><b data-testid="schedule-question" style="font-weight:500">' +
+                esc(s.question) +
+                '</b><small data-testid="schedule-cadence">' +
+                esc(a ? a.name : 'Deleted agent') +
+                ' · ' +
+                cadence(s) +
+                '</small><small data-testid="schedule-next">' +
+                (s.enabled ? 'Next run ' + fmtDate(nextRun(s)) : 'Paused') +
+                (s.lastRun ? ' · Last run ' + fmtAgo(s.lastRun) : '') +
+                '</small></div>' +
+                '<span class="switch" title="' +
+                (s.enabled ? 'Pause' : 'Resume') +
+                '"><input type="checkbox" role="switch" data-action="toggle-schedule" data-id="' +
+                s.id +
+                '" ' +
+                (s.enabled ? 'checked' : '') +
+                ' aria-label="Enabled" data-testid="switch-schedule-enabled"><span></span></span>' +
+                '<button class="btn sm" data-action="run-schedule" data-id="' +
+                s.id +
+                '" data-testid="btn-run-schedule" ' +
+                (a ? '' : 'disabled') +
+                '>' +
+                icon('play', 'sm') +
+                'Run now</button><button class="btn sm ghost" data-action="edit-schedule" data-id="' +
+                s.id +
+                '" data-testid="btn-edit-schedule">Edit</button><button class="btn sm ghost danger-text" data-action="delete-schedule" data-id="' +
+                s.id +
+                '" data-testid="btn-delete-schedule">Delete</button></article>'
+              );
+            })
+            .join('') +
+          '</div>'
+        : '<div class="empty" data-testid="empty-schedules"><h2>No schedules yet</h2><p>Schedule a question, like a weekly approval-limit digest.</p><button class="btn primary" data-action="new-schedule" data-testid="btn-new-schedule-empty">New schedule</button></div>') +
+      '</div></div>'
+    );
+  }
+
+  /* =================== Customize =================== */
+  function viewCustomize() {
+    const s = state.settings;
+    const bytes = storageBytes();
+    const pct = Math.min(100, Math.round((bytes / (5 * 1048576)) * 100));
+    const pe = ui.profileErr || {};
+    const capRow = (label, ok, tid) =>
+      '<div><span style="flex:1">' +
+      label +
+      '</span><span class="pill' +
+      (ok ? ' accent' : '') +
+      '" data-testid="' +
+      tid +
+      '">' +
+      (ok ? 'Available' : 'Not available here') +
+      '</span></div>';
+    return (
+      topbar('') +
+      '<div class="page" data-testid="page-customize"><div class="page-inner" style="max-width:900px"><div class="page-head"><div><h1 data-testid="page-title">Customize</h1><p>Profile, appearance, chat behavior and your data.</p></div></div><div class="stack">' +
+      '<section class="card"><h2>Profile</h2><form data-form="profile" novalidate data-testid="profile-form"><div class="grid2"><div><label class="lbl" for="pf-name">Display name</label><input class="inp' +
+      (pe.name ? ' invalid' : '') +
+      '" id="pf-name" name="name" maxlength="60" value="' +
+      esc(s.displayName) +
+      '" data-testid="input-display-name">' +
+      fieldErr(pe, 'name', 'error-display-name') +
+      '</div><div><label class="lbl" for="pf-org">Organization</label><input class="inp' +
+      (pe.org ? ' invalid' : '') +
+      '" id="pf-org" name="org" maxlength="60" value="' +
+      esc(s.org) +
+      '" data-testid="input-org">' +
+      fieldErr(pe, 'org', 'error-org') +
+      '</div></div><div class="row-end"><button class="btn primary" data-testid="btn-save-profile">Save profile</button></div></form></section>' +
+      '<section class="card"><h2>Appearance</h2><span class="lbl">Theme</span><div class="radios" role="radiogroup">' +
+      [
+        ['system', 'Match system'],
+        ['dark', 'Dark'],
+        ['light', 'Light'],
+      ]
+        .map(
+          (t) =>
+            '<label><input type="radio" name="theme" value="' +
+            t[0] +
+            '" data-action="set-setting" data-value="theme" ' +
+            (s.theme === t[0] ? 'checked' : '') +
+            ' data-testid="theme-' +
+            t[0] +
+            '"> ' +
+            t[1] +
+            '</label>',
+        )
+        .join('') +
+      '</div>' +
+      '<span class="lbl">Accent color</span><div class="swatches" role="radiogroup" aria-label="Accent color">' +
+      ACCENTS.map(
+        (c) =>
+          '<label class="swatch" title="' +
+          c.label +
+          '"><input type="radio" name="accent" value="' +
+          c.id +
+          '" data-action="set-setting" data-value="accent" ' +
+          (s.accent === c.id ? 'checked' : '') +
+          ' aria-label="' +
+          c.label +
+          '" data-testid="accent-' +
+          c.id +
+          '"><span style="--c:' +
+          c.hex +
+          '"></span></label>',
+      ).join('') +
+      '</div>' +
+      '<label class="lbl" for="set-font">Text size</label><select class="inp" id="set-font" data-setting="font" data-testid="select-font-size" style="max-width:240px"><option value="sm"' +
+      (s.font === 'sm' ? ' selected' : '') +
+      '>Small</option><option value="md"' +
+      (s.font === 'md' ? ' selected' : '') +
+      '>Default</option><option value="lg"' +
+      (s.font === 'lg' ? ' selected' : '') +
+      '>Large</option></select>' +
+      '<div style="margin-top:12px">' +
+      settingSwitch(
+        'reduceMotion',
+        'Reduce motion',
+        'Turns off animations such as the greeting and typing effects.',
+        'switch-reduce-motion',
+      ) +
+      '</div></section>' +
+      '<section class="card"><h2>Chat</h2>' +
+      settingSwitch(
+        'enterToSend',
+        'Send with Enter',
+        'When off, use Ctrl+Enter to send and Enter for a new line.',
+        'switch-enter-to-send',
+      ) +
+      settingSwitch(
+        'showCitations',
+        'Show sources',
+        'Displays cited excerpts under answers.',
+        'switch-show-citations',
+      ) +
+      settingSwitch(
+        'showGrounding',
+        'Show grounding meter',
+        'Shows how strongly an answer matches the documents.',
+        'switch-show-grounding',
+      ) +
+      '<div class="grid2"><div><label class="lbl" for="set-speed">Typing speed</label><select class="inp" id="set-speed" data-setting="streamSpeed" data-testid="select-stream-speed"><option value="slow"' +
+      (s.streamSpeed === 'slow' ? ' selected' : '') +
+      '>Slow</option><option value="normal"' +
+      (s.streamSpeed === 'normal' ? ' selected' : '') +
+      '>Normal</option><option value="fast"' +
+      (s.streamSpeed === 'fast' ? ' selected' : '') +
+      '>Fast</option><option value="instant"' +
+      (s.streamSpeed === 'instant' ? ' selected' : '') +
+      '>Instant</option></select></div>' +
+      '<div><label class="lbl" for="set-model">Default model</label><select class="inp" id="set-model" data-setting="defaultModel" data-testid="select-default-model"><option value="local"' +
+      (s.defaultModel === 'local' ? ' selected' : '') +
+      '>Nova Local (offline, deterministic)</option><option value="live"' +
+      (s.defaultModel === 'live' ? ' selected' : '') +
+      (caps.sample ? '' : ' disabled') +
+      '>Nova Live (AI)' +
+      (caps.sample ? '' : ' – not available here') +
+      '</option></select></div>' +
+      '<div><label class="lbl" for="set-effort">Default effort</label><select class="inp" id="set-effort" data-setting="effort" data-testid="select-default-effort"><option value="low"' +
+      (s.effort === 'low' ? ' selected' : '') +
+      '>Low</option><option value="medium"' +
+      (s.effort === 'medium' ? ' selected' : '') +
+      '>Medium</option><option value="high"' +
+      (s.effort === 'high' ? ' selected' : '') +
+      '>High</option></select></div></div></section>' +
+      '<section class="card"><h2>Features in this view</h2><div class="list-rows" style="margin-top:8px" data-testid="capability-list">' +
+      capRow('Nova Live (AI answers)', !!caps.sample, 'cap-live') +
+      capRow('Voice input', !!caps.dictation, 'cap-voice') +
+      capRow('Read aloud', !!caps.tts, 'cap-tts') +
+      capRow('File downloads', !!caps.downloads, 'cap-downloads') +
+      '</div></section>' +
+      '<section class="card"><h2>Usage and data</h2><div class="stats" style="margin-top:12px"><div class="stat"><b data-testid="usage-questions">' +
+      state.usage.questions +
+      '</b><span>Questions asked</span></div><div class="stat"><b data-testid="usage-live">' +
+      state.usage.liveCalls +
+      '</b><span>Nova Live answers</span></div><div class="stat"><b data-testid="usage-docs">' +
+      state.docs.length +
+      '</b><span>Documents</span></div><div class="stat"><b data-testid="usage-chats">' +
+      state.chats.length +
+      '</b><span>Chats</span></div></div>' +
+      '<p class="card-sub">Browser storage used: <span data-testid="storage-used">' +
+      fmtSize(bytes) +
+      '</span> of about 5 MB</p><div class="meter" style="margin:8px 0 16px"><i style="width:' +
+      Math.max(1, pct) +
+      '%"></i></div>' +
+      '<div class="ac-actions"><button class="btn" data-action="export-data" data-testid="btn-export-data">' +
+      icon('download', 'sm') +
+      'Export data</button><label class="btn" for="import-file" data-testid="btn-import-data">' +
+      icon('upload', 'sm') +
+      'Import data</label><input type="file" id="import-file" class="visually-hidden" accept=".json" data-testid="input-import-file"><button class="btn danger-text" data-action="clear-all-chats" data-testid="btn-clear-all-chats">Clear all chats</button>' +
+      (isAdmin()
+        ? '<button class="btn danger-text" data-action="reset-data" data-testid="btn-reset-data">Reset demo data</button>'
+        : '') +
+      '</div></section>' +
+      '<section class="card"><h2>Keyboard shortcuts</h2>' +
+      shortcutsHtml() +
+      '</section></div></div></div>'
+    );
+  }
+  function settingSwitch(k, t, d, tid) {
+    return (
+      '<div class="switch-row"><div class="sr-text"><span>' +
+      t +
+      '</span><small>' +
+      d +
+      '</small></div><span class="switch"><input type="checkbox" role="switch" data-action="toggle-setting" data-value="' +
+      k +
+      '" ' +
+      (state.settings[k] ? 'checked' : '') +
+      ' aria-label="' +
+      esc(t) +
+      '" data-testid="' +
+      tid +
+      '"><span></span></span></div>'
+    );
+  }
+  function shortcutsHtml() {
+    return (
+      '<div class="list-rows" style="margin-top:8px" data-testid="shortcut-list">' +
+      [
+        ['Ctrl K', 'Search and commands'],
+        ['Ctrl Shift O', 'New chat'],
+        ['Ctrl B', 'Collapse or expand the sidebar'],
+        ['Ctrl /', 'Show keyboard shortcuts'],
+        ['/', 'Focus the message box'],
+        ['Enter', 'Send (Shift+Enter for a new line)'],
+        ['Esc', 'Close menus and dialogs, or stop editing'],
+      ]
+        .map(
+          (s) =>
+            '<div><span style="flex:1">' +
+            s[1] +
+            '</span><span>' +
+            s[0]
+              .split(' ')
+              .map((k) => '<span class="kbd">' + k + '</span>')
+              .join(' ') +
+            '</span></div>',
+        )
+        .join('') +
+      '</div>'
+    );
+  }
+
+  /* =================== Popovers =================== */
+  function popItem(action, value, label, opts) {
+    opts = opts || {};
+    return (
+      '<button class="pop-item' +
+      (opts.danger ? ' danger' : '') +
+      '" data-action="' +
+      action +
+      '" data-value="' +
+      esc(value == null ? '' : value) +
+      '" ' +
+      (opts.id ? 'data-id="' + opts.id + '" ' : '') +
+      (opts.disabled ? 'aria-disabled="true" ' : '') +
+      'data-testid="' +
+      opts.tid +
+      '" role="menuitem">' +
+      (opts.icon || '') +
+      '<span class="pi-text">' +
+      label +
+      (opts.sub ? '<small>' + opts.sub + '</small>' : '') +
+      '</span>' +
+      (opts.checked ? '<span class="chk">' + icon('check', 'sm') + '</span>' : '') +
+      '</button>'
+    );
+  }
+  function popContent(p) {
+    if (p.kind === 'plus') {
+      const r = route;
+      const chat = r.name === 'chat' ? getChat(r.id) : null;
+      const aid = chat ? chat.agentId : ui.mode === 'agent' ? ui.homeAgent : null;
+      return (
+        popItem('composer-upload', '', aid ? 'Upload documents to this agent' : 'Upload documents', {
+          icon: icon('upload'),
+          tid: 'menu-upload',
+          sub: aid ? esc((getAgent(aid) || {}).name || '') : 'Pick an agent first',
+          disabled: !aid,
+        }) +
+        popItem('insert-prompt', '', 'Insert a saved prompt', { icon: icon('library'), tid: 'menu-insert-prompt' }) +
+        popItem('insert-slash', '', 'Use a command', {
+          icon: icon('spark'),
+          tid: 'menu-commands',
+          sub: '/summarize, /map, /health…',
+        })
+      );
+    }
+    if (p.kind === 'model')
+      return (
+        '<div class="pop-h">Model</div>' +
+        popItem('set-model', 'local', 'Nova Local', {
+          tid: 'model-local',
+          sub: 'Offline and deterministic. Best for automated tests.',
+          checked: ui.model === 'local',
+        }) +
+        popItem('set-model', 'live', 'Nova Live', {
+          tid: 'model-live',
+          sub: liveAllowed()
+            ? 'AI answers grounded in your data. Uses your Claude account.'
+            : caps.sample
+              ? 'Turned off by your admin'
+              : 'Not available in this view',
+          checked: ui.model === 'live',
+          disabled: !liveAllowed(),
+        }) +
+        '<div class="pop-sep"></div><div class="pop-h">Effort (Nova Live)</div>' +
+        ['low', 'medium', 'high']
+          .map((e) =>
+            popItem('set-effort', e, { low: 'Low', medium: 'Medium', high: 'High' }[e], {
+              tid: 'effort-' + e,
+              sub: { low: 'Fastest replies', medium: 'Balanced', high: 'Most thorough, slower' }[e],
+              checked: ui.effort === e,
+            }),
+          )
+          .join('')
+      );
+    if (p.kind === 'agent-pick')
+      return (
+        '<div class="pop-h">Agents</div>' +
+        state.agents
+          .map((a) =>
+            popItem('pick-agent', a.id, esc(a.name), {
+              icon: avatar(a, 'xs'),
+              tid: 'agent-option',
+              sub: plural(agentDocs(a.id).length, 'document'),
+              checked: ui.homeAgent === a.id,
+            }),
+          )
+          .join('') +
+        '<div class="pop-sep"></div>' +
+        popItem('go', 'create-agent', 'Create agent', { icon: icon('plus'), tid: 'agent-option-create' })
+      );
+    if (p.kind === 'chat-filter')
+      return (
+        '<div class="pop-h">Show chats from</div>' +
+        popItem('set-chat-filter', 'all', 'All chats', { tid: 'filter-all', checked: ui.chatFilter === 'all' }) +
+        popItem('set-chat-filter', 'ask', 'Ask mode', {
+          icon: icon('globe'),
+          tid: 'filter-ask',
+          checked: ui.chatFilter === 'ask',
+        }) +
+        state.agents
+          .map((a) =>
+            popItem('set-chat-filter', a.id, esc(a.client), {
+              icon: avatar(a, 'xs'),
+              tid: 'filter-agent',
+              checked: ui.chatFilter === a.id,
+            }),
+          )
+          .join('')
+      );
+    if (p.kind === 'chat-menu') {
+      const c = getChat(p.id);
+      if (!c) return '';
+      return (
+        popItem('pin-chat', '', c.pinned ? 'Unpin' : 'Pin', { id: c.id, icon: icon('star'), tid: 'menu-pin-chat' }) +
+        popItem('rename-chat', '', 'Rename', { id: c.id, icon: icon('edit'), tid: 'menu-rename-chat' }) +
+        popItem('export-chat', '', 'Export as Markdown', {
+          id: c.id,
+          icon: icon('download'),
+          tid: 'menu-export-chat',
+        }) +
+        '<div class="pop-sep"></div>' +
+        popItem('delete-chat', '', 'Delete', { id: c.id, icon: icon('trash'), tid: 'menu-delete-chat', danger: true })
+      );
+    }
+    if (p.kind === 'user-menu')
+      return (
+        '<div class="pop-h">' +
+        esc(session ? session.email : '') +
+        '</div>' +
+        popItem('go', 'customize', 'Customize', { icon: icon('sliders'), tid: 'menu-customize' }) +
+        popItem('show-shortcuts', '', 'Keyboard shortcuts', { icon: icon('keyboard'), tid: 'menu-shortcuts' }) +
+        popItem('toggle-theme', '', resolvedDark() ? 'Light theme' : 'Dark theme', {
+          icon: icon(resolvedDark() ? 'sun' : 'moon'),
+          tid: 'menu-theme',
+        }) +
+        (isAdmin()
+          ? popItem('go', 'admin', 'Admin console', { icon: icon('shield'), tid: 'menu-admin-console' }) +
+            popItem('reset-data', '', 'Reset demo data', { icon: icon('refresh'), tid: 'menu-reset-data' })
+          : '') +
+        '<div class="pop-sep"></div>' +
+        popItem('logout', '', 'Log out', { icon: icon('logout'), tid: 'menu-logout', danger: true })
+      );
+    return '';
+  }
+  function renderPop() {
+    const root = $('#pop-root');
+    const p = ui.pop;
+    if (!p) {
+      root.innerHTML = '';
+      return;
+    }
+    root.innerHTML = '<div class="pop" role="menu" data-testid="popover-' + p.kind + '">' + popContent(p) + '</div>';
+    const el = root.firstChild,
+      anchor = p.anchor;
+    const w = el.offsetWidth,
+      h = el.offsetHeight;
+    let left = anchor.left,
+      top = anchor.bottom + 6;
+    if (left + w > innerWidth - 8) left = Math.max(8, anchor.right - w);
+    if (top + h > innerHeight - 8) top = Math.max(8, anchor.top - h - 6);
+    el.style.left = left + 'px';
+    el.style.top = top + 'px';
+    const first = el.querySelector('.pop-item:not([aria-disabled])');
+    if (first && p.kb) first.focus();
+  }
+  function openPop(kind, el, id) {
+    const r = el.getBoundingClientRect();
+    if (ui.pop && ui.pop.kind === kind && ui.pop.id === id) {
+      ui.pop = null;
+    } else ui.pop = { kind, id, anchor: { left: r.left, right: r.right, top: r.top, bottom: r.bottom } };
+    renderPop();
+  }
+  function closePop() {
+    if (ui.pop) {
+      ui.pop = null;
+      renderPop();
+    }
+  }
+
+  /* =================== Modals =================== */
+  function openModal(m) {
+    ui.modal = m;
+    closePop();
+    renderModal();
+  }
+  function closeModal() {
+    ui.modal = null;
+    renderModal();
+  }
+  function mHead(title, tid) {
+    return (
+      '<div class="modal-head"><h2 id="modal-title" data-testid="modal-title">' +
+      esc(title) +
+      '</h2><button type="button" class="iconbtn sm" data-action="close-modal" aria-label="Close" data-testid="btn-modal-close">' +
+      icon('x') +
+      '</button></div>'
+    );
+  }
+  function modalHtml(m) {
+    const e = m.errors || {},
+      v = m.values || {};
+    if (m.type === 'confirm')
+      return (
+        mHead(m.title) +
+        '<div class="modal-body pad"><p data-testid="modal-message">' +
+        esc(m.message) +
+        '</p></div><div class="modal-foot"><button class="btn" data-action="close-modal" data-testid="btn-cancel">Cancel</button><button class="btn ' +
+        (m.danger ? 'danger' : 'primary') +
+        '" data-action="confirm-modal" data-testid="btn-confirm">' +
+        esc(m.confirmLabel) +
+        '</button></div>'
+      );
+    if (m.type === 'rename')
+      return (
+        '<form data-form="rename" novalidate>' +
+        mHead('Rename chat') +
+        '<div class="modal-body"><label class="lbl" for="rename-input">Chat name</label><input class="inp' +
+        (e.title ? ' invalid' : '') +
+        '" id="rename-input" name="title" maxlength="100" value="' +
+        esc(v.title || '') +
+        '" data-testid="input-rename">' +
+        fieldErr(e, 'title', 'error-rename') +
+        '</div><div class="modal-foot"><button type="button" class="btn" data-action="close-modal" data-testid="btn-cancel">Cancel</button><button class="btn primary" data-testid="btn-save-rename">Save</button></div></form>'
+      );
+    if (m.type === 'doc') {
+      const d = getDoc(m.id);
+      if (!d) return mHead('Document') + '<div class="modal-body pad">This document no longer exists.</div>';
+      const a = getAgent(d.agentId);
+      return (
+        mHead(d.name) +
+        '<div class="modal-body pad"><p class="card-sub" style="margin:0 0 12px" data-testid="doc-meta">' +
+        esc(a ? a.name : '') +
+        ' · ' +
+        d.type.toUpperCase() +
+        ' · ' +
+        fmtSize(d.size) +
+        ' · ' +
+        plural(chunkDoc(d).length, 'passage') +
+        '</p>' +
+        (m.summary
+          ? '<div class="summary-box" data-testid="doc-summary"><div class="md">' + md(m.summary) + '</div></div>'
+          : '') +
+        chunkDoc(d)
+          .map(
+            (c, i) =>
+              '<pre class="passage' +
+              (i === m.hl ? ' hl' : '') +
+              '" id="passage-' +
+              i +
+              '" data-testid="doc-passage">' +
+              esc(c) +
+              '</pre>',
+          )
+          .join('') +
+        '</div>' +
+        '<div class="modal-foot"><button class="btn" data-action="copy-doc" data-id="' +
+        d.id +
+        '" data-testid="btn-copy-doc">' +
+        icon('copy', 'sm') +
+        'Copy</button><button class="btn" data-action="summarize-doc" data-id="' +
+        d.id +
+        '" data-testid="btn-summarize-doc" ' +
+        (m.loading ? 'disabled' : '') +
+        '>' +
+        icon('spark', 'sm') +
+        (m.loading ? 'Summarizing…' : 'Summarize') +
+        '</button><button class="btn primary" data-action="ask-doc" data-id="' +
+        d.id +
+        '" data-testid="btn-ask-about-doc">Ask about this document</button></div>'
+      );
+    }
+    if (m.type === 'prompt')
+      return (
+        '<form data-form="prompt" data-id="' +
+        (m.id || '') +
+        '" novalidate>' +
+        mHead(m.id ? 'Edit prompt' : 'New prompt') +
+        '<div class="modal-body"><label class="lbl" for="pr-title">Title</label><input class="inp' +
+        (e.title ? ' invalid' : '') +
+        '" id="pr-title" name="title" maxlength="80" value="' +
+        esc(v.title || '') +
+        '" data-testid="input-prompt-title">' +
+        fieldErr(e, 'title', 'error-prompt-title') +
+        '<label class="lbl" for="pr-cat">Category</label><select class="inp" id="pr-cat" name="category" data-testid="select-prompt-cat">' +
+        PROMPT_CATS.map((c) => '<option' + (v.category === c ? ' selected' : '') + '>' + c + '</option>').join('') +
+        '</select>' +
+        '<label class="lbl" for="pr-text">Prompt</label><textarea class="inp' +
+        (e.text ? ' invalid' : '') +
+        '" id="pr-text" name="text" rows="5" maxlength="1000" data-counter="pr-text-c" data-max="1000" data-testid="input-prompt-text">' +
+        esc(v.text || '') +
+        '</textarea><div class="help"><span></span><span id="pr-text-c" data-testid="prompt-text-count">' +
+        (v.text || '').length +
+        '/1000</span></div>' +
+        fieldErr(e, 'text', 'error-prompt-text') +
+        '</div><div class="modal-foot"><button type="button" class="btn" data-action="close-modal" data-testid="btn-cancel">Cancel</button><button class="btn primary" data-testid="btn-save-prompt">' +
+        (m.id ? 'Save changes' : 'Save prompt') +
+        '</button></div></form>'
+      );
+    if (m.type === 'schedule')
+      return (
+        '<form data-form="schedule" data-id="' +
+        (m.id || '') +
+        '" novalidate>' +
+        mHead(m.id ? 'Edit schedule' : 'New schedule') +
+        '<div class="modal-body">' +
+        '<label class="lbl" for="sc-agent">Agent</label><select class="inp' +
+        (e.agentId ? ' invalid' : '') +
+        '" id="sc-agent" name="agentId" data-testid="select-schedule-agent"><option value="">Select an agent</option>' +
+        state.agents
+          .map(
+            (a) =>
+              '<option value="' +
+              a.id +
+              '"' +
+              (v.agentId === a.id ? ' selected' : '') +
+              '>' +
+              esc(a.name) +
+              '</option>',
+          )
+          .join('') +
+        '</select>' +
+        fieldErr(e, 'agentId', 'error-schedule-agent') +
+        '<label class="lbl" for="sc-q">Question</label><textarea class="inp' +
+        (e.question ? ' invalid' : '') +
+        '" id="sc-q" name="question" rows="3" maxlength="500" data-testid="input-schedule-question">' +
+        esc(v.question || '') +
+        '</textarea>' +
+        fieldErr(e, 'question', 'error-schedule-question') +
+        '<div class="grid2"><div><label class="lbl" for="sc-freq">Frequency</label><select class="inp" id="sc-freq" name="frequency" data-action-change="sched-freq" data-testid="select-schedule-frequency">' +
+        [
+          ['daily', 'Daily'],
+          ['weekly', 'Weekly'],
+          ['monthly', 'Monthly'],
+        ]
+          .map(
+            (f) =>
+              '<option value="' + f[0] + '"' + (v.frequency === f[0] ? ' selected' : '') + '>' + f[1] + '</option>',
+          )
+          .join('') +
+        '</select></div>' +
+        '<div><label class="lbl" for="sc-time">Time</label><input class="inp' +
+        (e.time ? ' invalid' : '') +
+        '" type="time" id="sc-time" name="time" value="' +
+        esc(v.time || '') +
+        '" data-testid="input-schedule-time">' +
+        fieldErr(e, 'time', 'error-schedule-time') +
+        '</div></div>' +
+        (v.frequency === 'weekly'
+          ? '<label class="lbl" for="sc-day">Day of week</label><select class="inp" id="sc-day" name="day" data-testid="select-schedule-day">' +
+            DAYS.map(
+              (d, i) => '<option value="' + i + '"' + (+v.day === i ? ' selected' : '') + '>' + d + '</option>',
+            ).join('') +
+            '</select>'
+          : '') +
+        (v.frequency === 'monthly'
+          ? '<label class="lbl" for="sc-dom">Day of month</label><input class="inp' +
+            (e.dom ? ' invalid' : '') +
+            '" type="number" min="1" max="28" id="sc-dom" name="dom" value="' +
+            esc(v.dom || 1) +
+            '" data-testid="input-schedule-dom">' +
+            fieldErr(e, 'dom', 'error-schedule-dom')
+          : '') +
+        '<label class="check" style="margin-top:14px"><input type="checkbox" name="enabled" ' +
+        (v.enabled !== false ? 'checked' : '') +
+        ' data-testid="checkbox-schedule-enabled"> Enabled</label></div><div class="modal-foot"><button type="button" class="btn" data-action="close-modal" data-testid="btn-cancel">Cancel</button><button class="btn primary" data-testid="btn-save-schedule">' +
+        (m.id ? 'Save changes' : 'Create schedule') +
+        '</button></div></form>'
+      );
+    if (m.type === 'feedback')
+      return (
+        '<form data-form="feedback" data-id="' +
+        m.id +
+        '" novalidate>' +
+        mHead('What went wrong?') +
+        '<div class="modal-body"><p class="card-sub" style="margin-top:12px">Your feedback helps improve this agent’s documents and instructions.</p><div role="radiogroup" aria-label="Reason" style="margin-top:8px">' +
+        [
+          'Incorrect information',
+          'Missing or wrong source',
+          'Didn’t answer the question',
+          'Too long or unclear',
+          'Other',
+        ]
+          .map(
+            (r, i) =>
+              '<label class="check"><input type="radio" name="reason" value="' +
+              esc(r) +
+              '" ' +
+              (v.reason === r ? 'checked' : '') +
+              ' data-testid="feedback-reason-' +
+              (i + 1) +
+              '"> ' +
+              r +
+              '</label>',
+          )
+          .join('') +
+        '</div>' +
+        fieldErr(e, 'reason', 'error-feedback-reason') +
+        '<label class="lbl" for="fb-comment">Comment <span class="opt">(required for Other)</span></label><textarea class="inp' +
+        (e.comment ? ' invalid' : '') +
+        '" id="fb-comment" name="comment" rows="3" maxlength="300" data-testid="input-feedback-comment">' +
+        esc(v.comment || '') +
+        '</textarea>' +
+        fieldErr(e, 'comment', 'error-feedback-comment') +
+        '</div><div class="modal-foot"><button type="button" class="btn" data-action="close-modal" data-testid="btn-cancel">Cancel</button><button class="btn primary" data-testid="btn-submit-feedback">Send feedback</button></div></form>'
+      );
+    if (m.type === 'prompt-picker') {
+      const q = (m.q || '').toLowerCase();
+      const list = state.prompts.filter(
+        (p) => !q || p.title.toLowerCase().includes(q) || p.text.toLowerCase().includes(q),
+      );
+      return (
+        mHead('Insert a saved prompt') +
+        '<div class="modal-body pad"><input class="inp" type="search" id="picker-search" placeholder="Search prompts" value="' +
+        esc(m.q || '') +
+        '" data-testid="input-picker-search" aria-label="Search prompts"><div class="list-rows" style="margin-top:10px" id="picker-list">' +
+        (list.length
+          ? list
+              .map(
+                (p) =>
+                  '<div><button class="pop-item" data-action="pick-prompt" data-id="' +
+                  p.id +
+                  '" data-testid="picker-item"><span class="pi-text">' +
+                  esc(p.title) +
+                  '<small>' +
+                  esc(clip(p.text, 90)) +
+                  '</small></span></button></div>',
+              )
+              .join('')
+          : '<div class="muted" data-testid="picker-empty">No prompts found.</div>') +
+        '</div></div>'
+      );
+    }
+    if (m.type === 'shortcuts')
+      return mHead('Keyboard shortcuts') + '<div class="modal-body pad">' + shortcutsHtml() + '</div>';
+    if (m.type === 'forgot')
+      return (
+        '<form data-form="forgot" novalidate>' +
+        mHead('Reset your password') +
+        '<div class="modal-body"><p class="card-sub" style="margin-top:12px">Enter your work email and we’ll send a reset link.</p><label class="lbl" for="fg-email">Email</label><input class="inp' +
+        (e.email ? ' invalid' : '') +
+        '" id="fg-email" name="email" type="email" value="' +
+        esc(v.email || '') +
+        '" data-testid="input-forgot-email">' +
+        fieldErr(e, 'email', 'error-forgot-email') +
+        '</div><div class="modal-foot"><button type="button" class="btn" data-action="close-modal" data-testid="btn-cancel">Cancel</button><button class="btn primary" data-testid="btn-send-reset">Send reset link</button></div></form>'
+      );
+    return '';
+  }
+  function renderModal() {
+    const root = $('#modal-root');
+    if (ui.palette) {
+      root.innerHTML =
+        '<div class="overlay top" data-overlay="1"><div class="modal palette" role="dialog" aria-modal="true" aria-label="Search" data-testid="command-palette"><input id="palette-input" placeholder="Search chats, agents, documents and commands" value="' +
+        esc(ui.palette.q) +
+        '" data-testid="palette-input" autocomplete="off" aria-label="Search"><div class="pal-list" id="pal-list" role="listbox" data-testid="palette-results">' +
+        paletteList() +
+        '</div><div class="pal-foot"><span><span class="kbd">↑</span> <span class="kbd">↓</span> move</span><span><span class="kbd">Enter</span> open</span><span><span class="kbd">Esc</span> close</span></div></div></div>';
+      const inp = $('#palette-input');
+      if (document.activeElement !== inp) {
+        inp.focus();
+        inp.setSelectionRange(inp.value.length, inp.value.length);
+      }
+      return;
+    }
+    const m = ui.modal;
+    if (!m) {
+      root.innerHTML = '';
+      return;
+    }
+    root.innerHTML =
+      '<div class="overlay" data-overlay="1"><div class="modal' +
+      (m.type === 'doc' ? ' wide' : '') +
+      '" role="dialog" aria-modal="true" aria-labelledby="modal-title" data-testid="modal-' +
+      m.type +
+      '">' +
+      modalHtml(m) +
+      '</div></div>';
+    const f =
+      root.querySelector('.inp.invalid') ||
+      root.querySelector('input:not([type=radio]):not([type=checkbox]),textarea') ||
+      root.querySelector('.modal-foot .btn.primary,.modal-foot .btn.danger');
+    if (f && !m.noFocus) f.focus();
+    if (m.type === 'doc' && m.hl != null) {
+      const p = document.getElementById('passage-' + m.hl);
+      if (p) p.scrollIntoView({ block: 'center' });
+    }
+  }
+  function confirmBox(title, message, confirmLabel, danger, fn) {
+    openModal({ type: 'confirm', title, message, confirmLabel, danger, onConfirm: fn });
+  }
+
+  /* =================== Command palette =================== */
+  function paletteItems() {
+    const q = ui.palette.q.trim().toLowerCase();
+    const items = [];
+    const has = (s) => !q || String(s).toLowerCase().includes(q);
+    [
+      ['New chat', 'new', 'plus'],
+      ['Create agent', 'create-agent', 'bot'],
+      ['Agents', 'agents', 'bot'],
+      ['Knowledge', 'knowledge', 'book'],
+      ['AI tools', 'tools', 'spark'],
+      ['Prompt library', 'prompts', 'library'],
+      ['Scheduled', 'scheduled', 'clock'],
+      ['Customize', 'customize', 'sliders'],
+    ].forEach((c) => {
+      if (has(c[0])) items.push({ group: 'Go to', label: c[0], icon: c[2], run: () => go(c[1]) });
+    });
+    if (has('toggle theme') || has('dark') || has('light'))
+      items.push({ group: 'Actions', label: 'Toggle theme', icon: 'moon', run: toggleTheme });
+    if (has('keyboard shortcuts'))
+      items.push({
+        group: 'Actions',
+        label: 'Keyboard shortcuts',
+        icon: 'keyboard',
+        run: () => openModal({ type: 'shortcuts' }),
+      });
+    state.agents
+      .filter((a) => has(a.name) || has(a.client))
+      .slice(0, 6)
+      .forEach((a) =>
+        items.push({ group: 'Agents', label: a.name, sub: a.client, avatar: a, run: () => go('agent-' + a.id) }),
+      );
+    const chats = myChats()
+      .slice()
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    chats.forEach((c) => {
+      if (items.filter((i) => i.group === 'Chats').length >= (q ? 8 : 5)) return;
+      let sub = '';
+      if (q && !c.title.toLowerCase().includes(q)) {
+        const m = c.messages.find((x) => (x.text || '').toLowerCase().includes(q));
+        if (!m) return;
+        sub = clip(m.text, 80);
+      } else sub = fmtAgo(c.updatedAt);
+      items.push({ group: 'Chats', label: c.title, sub, icon: 'chat', run: () => go('chat-' + c.id) });
+    });
+    if (q) {
+      state.docs
+        .filter((d) => has(d.name))
+        .slice(0, 6)
+        .forEach((d) =>
+          items.push({
+            group: 'Documents',
+            label: d.name,
+            sub: (getAgent(d.agentId) || {}).client,
+            icon: 'file',
+            run: () => openModal({ type: 'doc', id: d.id }),
+          }),
+        );
+      state.prompts
+        .filter((p) => has(p.title))
+        .slice(0, 4)
+        .forEach((p) =>
+          items.push({
+            group: 'Prompts',
+            label: p.title,
+            sub: p.category,
+            icon: 'library',
+            run: () => usePrompt(p.id),
+          }),
+        );
+    }
+    return items;
+  }
+  function paletteList() {
+    const items = paletteItems();
+    ui.palette.items = items;
+    if (ui.palette.idx >= items.length) ui.palette.idx = Math.max(0, items.length - 1);
+    if (!items.length)
+      return '<div class="pal-group" data-testid="palette-empty">No results for “' + esc(ui.palette.q) + '”</div>';
+    let g = '',
+      h = '';
+    items.forEach((it, i) => {
+      if (it.group !== g) {
+        g = it.group;
+        h += '<div class="pal-group">' + esc(g) + '</div>';
+      }
+      h +=
+        '<button class="pal-item" role="option" aria-selected="' +
+        (i === ui.palette.idx) +
+        '" data-action="palette-pick" data-value="' +
+        i +
+        '" data-testid="palette-item">' +
+        (it.avatar ? avatar(it.avatar, 'xs') : icon(it.icon || 'arrow')) +
+        '<span class="pi-text">' +
+        esc(it.label) +
+        (it.sub ? '<small>' + esc(it.sub) + '</small>' : '') +
+        '</span></button>';
+    });
+    return h;
+  }
+  function updatePalette() {
+    const l = $('#pal-list');
+    if (l) {
+      l.innerHTML = paletteList();
+      const s = l.querySelector('[aria-selected="true"]');
+      if (s) s.scrollIntoView({ block: 'nearest' });
+    }
+  }
+  function openPalette() {
+    closePop();
+    ui.modal = null;
+    ui.palette = { q: '', idx: 0, items: [] };
+    renderModal();
+  }
+  function closePalette() {
+    ui.palette = null;
+    renderModal();
+  }
+
+  /* =================== Chat engine =================== */
+  const chatVisible = (c) => route.name === 'chat' && route.id === c.id;
+  function findMsg(id) {
+    for (const c of state.chats) {
+      const m = c.messages.find((x) => x.id === id);
+      if (m) return { chat: c, msg: m };
+    }
+    return null;
+  }
+  function startChat(text) {
+    text = String(text || '').trim();
+    if (!text) return;
+    if (ui.gen) {
+      toast('Wait for the current answer to finish, or stop it.', 'error');
+      return;
+    }
+    if (text.toLowerCase() === '/clear') {
+      ui.draft.home = '';
+      render();
+      toast('Started a new chat');
+      return;
+    }
+    if (ui.mode === 'agent' && !getAgent(ui.homeAgent)) {
+      toast('Choose an agent first.', 'error');
+      return;
+    }
+    const chat = {
+      id: uid('c'),
+      agentId: ui.mode === 'agent' ? ui.homeAgent : null,
+      title: autoTitle(text),
+      ownerId: session.userId,
+      temp: ui.temp,
+      pinned: false,
+      messages: [],
+      createdAt: now(),
+      updatedAt: now(),
+    };
+    state.chats.push(chat);
+    ui.draft.home = '';
+    ui.temp = false;
+    history.pushState(null, '', '#chat-' + chat.id);
+    sendMessage(chat, text);
+  }
+  function sendMessage(chat, text) {
+    text = String(text || '').trim();
+    if (!text) return;
+    if (ui.gen) {
+      toast('Wait for the current answer to finish, or stop it.', 'error');
+      return;
+    }
+    if (text.length > MAX_MSG) {
+      toast('Messages can be up to 2,000 characters.', 'error');
+      return;
+    }
+    if (text.toLowerCase() === '/clear') {
+      ui.draft[chat.id] = '';
+      go('new');
+      toast('Started a new chat');
+      return;
+    }
+    chat.messages.push({ id: uid('m'), role: 'user', text, ts: now() });
+    if (chat.messages.filter((m) => m.role === 'user').length === 1 && !chat.renamed) chat.title = autoTitle(text);
+    chat.updatedAt = now();
+    ui.draft[chat.id] = '';
+    ui.stick = true;
+    ui.slash = null;
+    respond(chat, text);
+  }
+  function respond(chat, text) {
+    const useLive = ui.model === 'live' && !!caps.sample && !text.startsWith('/');
+    const msg = {
+      id: uid('m'),
+      role: 'assistant',
+      text: '',
+      status: 'thinking',
+      model: useLive ? 'live' : 'local',
+      ts: now(),
+      excerpts: [],
+      feedback: null,
+    };
+    chat.messages.push(msg);
+    chat.updatedAt = now();
+    state.usage.questions++;
+    ui.gen = { chatId: chat.id, msgId: msg.id, timer: null, ctl: null };
+    save();
+    render();
+    if (useLive) {
+      runLive(chat, msg, text);
+      return;
+    }
+    const ans = text.startsWith('/') ? runCommand(chat, text) : localAnswer(chat, text);
+    msg.kind = ans.kind;
+    msg.excerpts = ans.excerpts || [];
+    msg.grounding = ans.grounding || null;
+    msg.followups = ans.followups || (ans.kind === 'tool' ? [] : buildFollowups(chat, getAgent(chat.agentId), null));
+    ui.gen.timer = setTimeout(() => streamLocal(chat, msg, ans.text), 450);
+  }
+  function streamLocal(chat, msg, full) {
+    if (!ui.gen || ui.gen.msgId !== msg.id) return;
+    const step = { slow: 2, normal: 6, fast: 18, instant: 1e9 }[state.settings.streamSpeed] || 6;
+    if (state.settings.reduceMotion || step >= 1e9) {
+      msg.text = full;
+      finishGen(chat, msg);
+      return;
+    }
+    msg.status = 'streaming';
+    msg.text = '';
+    let pos = 0;
+    patchMsg(chat, msg);
+    ui.gen.timer = setInterval(() => {
+      pos += step;
+      msg.text = full.slice(0, pos);
+      if (pos >= full.length) {
+        clearInterval(ui.gen.timer);
+        msg.text = full;
+        finishGen(chat, msg);
+      } else patchMsg(chat, msg);
+    }, 24);
+  }
+  function finishGen(chat, msg) {
+    msg.status = 'done';
+    ui.gen = null;
+    chat.updatedAt = now();
+    save();
+    if (chatVisible(chat) || route.name === 'new') render();
+  }
+  function stopGen() {
+    const g = ui.gen;
+    if (!g) return;
+    clearTimeout(g.timer);
+    clearInterval(g.timer);
+    const chat = getChat(g.chatId);
+    const msg = chat && chat.messages.find((m) => m.id === g.msgId);
+    if (msg) {
+      msg.status = 'stopped';
+      msg.followups = [];
+    }
+    ui.gen = null;
+    if (g.ctl)
+      try {
+        g.ctl.abort();
+      } catch (e) {}
+    save();
+    render();
+  }
+  async function runLive(chat, msg, q) {
+    const agent = getAgent(chat.agentId);
+    const docs = scopeDocsFor(chat.agentId);
+    const { hits, qn } = search(docs, q);
+    const top = hits.slice(0, 6);
+    msg.excerpts = top.slice(0, agent && agent.tone === 'detailed' ? 5 : 3).map((h) => excerptOf(h, !agent));
+    msg.grounding = grounding(top, qn);
+    msg.kind = top.length ? 'answer' : 'no-match';
+    const hist = chat.messages
+      .filter((m) => m.id !== msg.id && (m.role === 'user' || m.status === 'done'))
+      .slice(-9, -1)
+      .map((m) => (m.role === 'user' ? 'User: ' : 'Assistant: ') + clip(plain(m.text), 700))
+      .join('\n');
+    const kbOnly = !agent || agent.kbOnly !== false;
+    const prompt = [
+      agent
+        ? 'You are "' +
+          agent.name +
+          '", an ERP implementation assistant for ' +
+          agent.client +
+          ', supporting a ' +
+          agent.source +
+          ' to ' +
+          agent.target +
+          ' migration.'
+        : 'You are an ERP implementation assistant answering across several client projects. Name the client when a fact belongs to one.',
+      agent && agent.instructions ? 'Agent instructions:\n' + agent.instructions : '',
+      'Answer style: ' +
+        (agent && agent.tone === 'detailed'
+          ? 'detailed, covering every relevant rule'
+          : 'concise, 2 to 5 sentences or a short list') +
+        '. Creativity ' +
+        (agent ? agent.creativity : 20) +
+        '/100 (0 means stay literal).',
+      'Rules:\n- ' +
+        (kbOnly
+          ? 'Use ONLY the knowledge excerpts below. If they do not answer the question, say you could not find it in the knowledge base and suggest which document to upload.'
+          : 'Prefer the knowledge excerpts below. If they do not cover the question, you may give general ERP guidance, but say clearly it is not from the client documents.') +
+        '\n- Cite the source file after each fact in square brackets, for example [tax_code_mapping.csv].\n- Plain text. You may use "- " bullets and simple markdown tables. No headings.',
+      'Knowledge excerpts:\n' +
+        (top.length
+          ? top
+              .map(
+                (h, i) =>
+                  '[' +
+                  (i + 1) +
+                  '] (' +
+                  h.doc.name +
+                  (agent ? '' : ', ' + ((getAgent(h.doc.agentId) || {}).client || '')) +
+                  ') ' +
+                  h.text,
+              )
+              .join('\n')
+          : '(no matching excerpts found)'),
+      hist ? 'Conversation so far:\n' + hist : '',
+      'User question: ' + q,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    const ctl = new AbortController();
+    if (ui.gen) ui.gen.ctl = ctl;
+    try {
+      const r = await caps.sample(prompt, {
+        signal: ctl.signal,
+        modelTier: liveTier(),
+        cache: false,
+        onText: ({ text }) => {
+          if (msg.status === 'stopped') return;
+          msg.status = 'streaming';
+          msg.text = text;
+          patchMsg(chat, msg);
+        },
+      });
+      if (msg.status === 'stopped') return;
+      msg.text = r.text;
+      state.usage.liveCalls++;
+      msg.followups = buildFollowups(chat, agent, top);
+      finishGen(chat, msg);
+    } catch (err) {
+      if (msg.status === 'stopped') return;
+      if (err && err.text) msg.text = err.text;
+      msg.status = 'error';
+      msg.error = liveErrorCopy(err && err.code);
+      if (err && err.code === 'not_granted') {
+        caps.sample = null;
+        ui.model = 'local';
+      }
+      ui.gen = null;
+      save();
+      if (chatVisible(chat)) render();
+    }
+  }
+  function regenerate(chat) {
+    if (ui.gen) return;
+    const last = chat.messages[chat.messages.length - 1];
+    if (last && last.role === 'assistant') chat.messages.pop();
+    const u = chat.messages
+      .slice()
+      .reverse()
+      .find((m) => m.role === 'user');
+    if (!u) return;
+    ui.stick = true;
+    respond(chat, u.text);
+  }
+
+  /* =================== Data actions =================== */
+  function resetUiRefs() {
+    if (!getAgent(ui.homeAgent))
+      ui.homeAgent = (state.agents.find((a) => a.pinned) || state.agents[0] || {}).id || null;
+    if (!getAgent(ui.tools.agent)) {
+      ui.tools.agent = (state.agents[0] || {}).id || '';
+      ui.tools.mapResult = ui.tools.batchResult = ui.tools.health = ui.tools.summary = null;
+      ui.tools.healthDoc = ui.tools.checkDoc = ui.tools.sumDoc = '';
+    }
+    if (!getAgent(ui.kb.uploadAgent)) ui.kb.uploadAgent = (state.agents[0] || {}).id || '';
+    if (ui.kb.agent !== 'all' && !getAgent(ui.kb.agent)) ui.kb.agent = 'all';
+    if (ui.chatFilter !== 'all' && ui.chatFilter !== 'ask' && !getAgent(ui.chatFilter)) ui.chatFilter = 'all';
+    [...ui.kb.sel].forEach((id) => {
+      if (!getDoc(id)) ui.kb.sel.delete(id);
+    });
+    ui.cfg = null;
+  }
+  function seedChats() {
+    [
+      ['acme', 'How does this client handle intercompany transfers?', 2, 'up'],
+      ['acme', 'What’s the mapping for Zoho tax codes to NetSuite?', 1, null],
+      ['globex', 'How is Customer Type mapped?', 0.4, null],
+      ['acme', 'What is the travel expense policy?', 0.2, null],
+    ].forEach((sp) => {
+      const t = now() - sp[2] * DAY;
+      const chat = {
+        id: uid('c'),
+        agentId: sp[0],
+        title: autoTitle(sp[1]),
+        ownerId: 'u-user',
+        temp: false,
+        pinned: false,
+        messages: [],
+        createdAt: t,
+        updatedAt: t,
+      };
+      chat.messages.push({ id: uid('m'), role: 'user', text: sp[1], ts: t });
+      const ans = localAnswer(chat, sp[1]);
+      chat.messages.push({
+        id: uid('m'),
+        role: 'assistant',
+        text: ans.text,
+        status: 'done',
+        model: 'local',
+        kind: ans.kind,
+        excerpts: ans.excerpts || [],
+        grounding: ans.grounding || null,
+        followups: ans.followups || [],
+        ts: t + 2000,
+        feedback: sp[3],
+      });
+      state.chats.push(chat);
+      state.usage.questions++;
+    });
+  }
+  function copyText(t, okMsg) {
+    (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(
+      () => toast(okMsg || 'Copied to clipboard'),
+      () => toast('Couldn’t copy. Select the text and copy it manually.', 'error'),
+    );
+  }
+  function saveFile(filename, data, okMsg) {
+    if (caps.downloads) {
+      caps.downloads
+        .save({ filename, data })
+        .then((r) => {
+          if (r && r.status === 'saved') toast(okMsg);
+        })
+        .catch((e) => {
+          if (e && e.code === 'declined') return;
+          copyText(data, 'Saving isn’t available here, so the content was copied to your clipboard.');
+        });
+    } else copyText(data, 'Downloads aren’t available in this view, so the content was copied to your clipboard.');
+  }
+  function chatMarkdown(c) {
+    const a = getAgent(c.agentId);
+    let s =
+      '# ' + c.title + '\n\n_' + (a ? a.name : 'All agents') + ' · exported ' + new Date().toLocaleString() + '_\n\n';
+    c.messages.forEach((m) => {
+      s += (m.role === 'user' ? '**You:** ' : '**' + (a ? a.name : 'Copilot') + ':** ') + (m.text || '') + '\n';
+      (m.excerpts || []).forEach((x) => {
+        s += '> ' + x.text + ' (' + x.doc + ')\n';
+      });
+      s += '\n';
+    });
+    return s;
+  }
+  function deleteChat(id) {
+    const c = getChat(id);
+    if (!c) return;
+    if (ui.gen && ui.gen.chatId === id) stopGen();
+    const idx = state.chats.indexOf(c);
+    state.chats.splice(idx, 1);
+    save();
+    if (route.name === 'chat' && route.id === id) go('new');
+    else render();
+    toast('Chat deleted', 'ok', {
+      label: 'Undo',
+      fn: () => {
+        state.chats.splice(Math.min(idx, state.chats.length), 0, c);
+        save();
+        render();
+        toast('Chat restored');
+      },
+    });
+  }
+  function duplicateAgent(id) {
+    const a = getAgent(id);
+    if (!a) return;
+    let name = 'Copy of ' + a.name,
+      n = 2;
+    while (state.agents.some((x) => x.name.toLowerCase() === name.toLowerCase()))
+      name = 'Copy of ' + a.name + ' (' + n++ + ')';
+    const c = Object.assign({}, a, {
+      id: uid('a'),
+      name,
+      pinned: false,
+      ownerId: session.userId,
+      createdAt: now(),
+      starters: (a.starters || []).slice(),
+    });
+    state.agents.push(c);
+    agentDocs(a.id).forEach((d) => state.docs.push(Object.assign({}, d, { id: uid('d'), agentId: c.id })));
+    save();
+    render();
+    toast('Agent duplicated', 'ok', { label: 'Open', fn: () => go('agent-' + c.id) });
+  }
+  function deleteAgent(id) {
+    const a = getAgent(id);
+    if (!a) return;
+    const dc = agentDocs(id).length,
+      cc = state.chats.filter((c) => c.agentId === id).length;
+    confirmBox(
+      'Delete agent?',
+      '“' +
+        a.name +
+        '” and its ' +
+        plural(dc, 'document') +
+        ', ' +
+        plural(cc, 'chat') +
+        ' and schedules will be deleted. This can’t be undone.',
+      'Delete agent',
+      true,
+      () => {
+        if (ui.gen) {
+          const gc = getChat(ui.gen.chatId);
+          if (gc && gc.agentId === id) stopGen();
+        }
+        state.agents = state.agents.filter((x) => x.id !== id);
+        state.docs = state.docs.filter((d) => d.agentId !== id);
+        state.chats = state.chats.filter((c) => c.agentId !== id);
+        state.schedules = state.schedules.filter((s) => s.agentId !== id);
+        resetUiRefs();
+        save();
+        const h = location.hash.slice(1);
+        if (h.indexOf('agent-' + id) === 0 || (route.name === 'chat' && !getChat(route.id))) go('agents');
+        else render();
+        toast('Agent deleted');
+      },
+    );
+  }
+  function validateFile(f, names) {
+    const ext = extOf(f.name);
+    if (!ALLOWED_EXT.includes(ext)) return '“' + f.name + '” isn’t supported. Upload .txt, .csv, .md or .json files.';
+    if (f.size > MAX_FILE) return '“' + f.name + '” is larger than 1 MB.';
+    if (f.size === 0) return '“' + f.name + '” is empty.';
+    if (names.has(f.name.toLowerCase())) return '“' + f.name + '” already exists in this knowledge base.';
+    return null;
+  }
+  async function readFiles(files, names, limit, onAdd) {
+    let added = 0;
+    for (const f of files) {
+      const err = validateFile(f, names);
+      if (err) {
+        toast(err, 'error');
+        continue;
+      }
+      if (limit() <= 0) {
+        toast('An agent can have up to ' + MAX_DOCS + ' documents.', 'error');
+        break;
+      }
+      let text;
+      try {
+        text = await f.text();
+      } catch (e) {
+        toast('Couldn’t read “' + f.name + '”.', 'error');
+        continue;
+      }
+      if (extOf(f.name) === 'json') {
+        try {
+          JSON.parse(text);
+        } catch (e) {
+          toast('“' + f.name + '” isn’t valid JSON.', 'error');
+          continue;
+        }
+      }
+      onAdd({ name: f.name, size: f.size, content: text });
+      names.add(f.name.toLowerCase());
+      added++;
+    }
+    return added;
+  }
+  async function uploadFiles(files, agentId) {
+    if (!canUpload()) {
+      toast('Your admin has turned off document uploads.', 'error');
+      return;
+    }
+    const a = getAgent(agentId);
+    if (!a) {
+      toast('Choose an agent to upload to.', 'error');
+      return;
+    }
+    const names = new Set(agentDocs(agentId).map((d) => d.name.toLowerCase()));
+    const n = await readFiles(
+      files,
+      names,
+      () => MAX_DOCS - agentDocs(agentId).length,
+      (f) =>
+        state.docs.push({
+          id: uid('d'),
+          agentId,
+          name: f.name,
+          type: extOf(f.name),
+          size: f.size,
+          content: f.content,
+          uploadedAt: now(),
+        }),
+    );
+    if (n) {
+      save();
+      render();
+      toast('Uploaded ' + plural(n, 'document') + ' to ' + a.name);
+    }
+  }
+  async function queueFiles(files) {
+    const b = ui.builder;
+    if (!b) return;
+    const names = new Set(b.files.map((f) => f.name.toLowerCase()));
+    const n = await readFiles(
+      files,
+      names,
+      () => MAX_DOCS - b.files.length,
+      (f) => b.files.push(f),
+    );
+    if (n) {
+      render();
+      toast('Added ' + plural(n, 'file') + ' to upload');
+    }
+  }
+  function runSchedule(s) {
+    const a = getAgent(s.agentId);
+    if (!a) return;
+    const chat = {
+      id: uid('c'),
+      agentId: a.id,
+      title: autoTitle(s.question),
+      scheduled: true,
+      ownerId: session.userId,
+      temp: false,
+      pinned: false,
+      messages: [],
+      createdAt: now(),
+      updatedAt: now(),
+    };
+    chat.messages.push({ id: uid('m'), role: 'user', text: s.question, ts: now() });
+    const ans = localAnswer(chat, s.question);
+    chat.messages.push({
+      id: uid('m'),
+      role: 'assistant',
+      text: ans.text,
+      status: 'done',
+      model: 'local',
+      kind: ans.kind,
+      excerpts: ans.excerpts || [],
+      grounding: ans.grounding || null,
+      followups: ans.followups || [],
+      ts: now(),
+      feedback: null,
+    });
+    state.chats.push(chat);
+    s.lastRun = now();
+    state.usage.questions++;
+    save();
+    render();
+    toast('Ran “' + clip(s.question, 40) + '”', 'ok', { label: 'Open chat', fn: () => go('chat-' + chat.id) });
+  }
+  function readSchedForm(f) {
+    return {
+      agentId: f.elements.agentId.value,
+      question: f.elements.question.value.trim(),
+      frequency: f.elements.frequency.value,
+      time: f.elements.time.value,
+      day: f.elements.day ? +f.elements.day.value : ui.modal.values.day != null ? ui.modal.values.day : 1,
+      dom: f.elements.dom ? f.elements.dom.value : ui.modal.values.dom || 1,
+      enabled: f.elements.enabled.checked,
+    };
+  }
+  function toggleTheme() {
+    state.settings.theme = resolvedDark() ? 'light' : 'dark';
+    save();
+    render();
+  }
+  function toggleSidebar() {
+    if (innerWidth <= 820) ui.sideOpen = !ui.sideOpen;
+    else {
+      state.settings.sidebarCollapsed = !state.settings.sidebarCollapsed;
+      save();
+    }
+    render();
+  }
+  function focusComposerSoon() {
+    setTimeout(() => {
+      const c = $('#composer-input');
+      if (c) {
+        c.focus();
+        c.setSelectionRange(c.value.length, c.value.length);
+      }
+    }, 60);
+  }
+  function usePrompt(id) {
+    const p = state.prompts.find((x) => x.id === id);
+    if (!p) return;
+    ui.draft.home = p.text;
+    go('new');
+    focusComposerSoon();
+    toast('Prompt added to the message box');
+  }
+  function focusInvalid() {
+    const f = $('.inp.invalid');
+    if (f) f.focus();
+  }
+  function liveSummary(d) {
+    return caps
+      .sample(
+        'Summarize this ERP project document for a consultant in 3 to 6 "- " bullets. Quote account numbers, codes, limits and approvers exactly. Plain text, no headings.\n\nDocument: ' +
+          d.name +
+          '\n\n' +
+          clip(d.content, 12000),
+        { modelTier: liveTier(), cache: true },
+      )
+      .then((r) => {
+        state.usage.liveCalls++;
+        return r.text;
+      });
+  }
+  function onComposerInput(ta) {
+    const key = ta.dataset.key;
+    ui.draft[key] = ta.value;
+    autosize(ta);
+    const cc = $('[data-testid="char-count"]');
+    if (cc) cc.textContent = ta.value.length + '/' + MAX_MSG;
+    const sb = $('[data-testid="btn-send"]');
+    if (sb) sb.disabled = !ta.value.trim() || !!ui.gen;
+    updateSlash(ta);
+  }
+  function updateSlash(ta) {
+    const v = ta.value;
+    const pop = $('#slash-pop');
+    if (!pop) return;
+    let items = null,
+      kind = null;
+    if (/^\/\S*$/.test(v)) {
+      kind = 'cmd';
+      const q = v.toLowerCase();
+      items = COMMANDS.filter((c) => c.cmd.indexOf(q) === 0);
+    } else if (ta.dataset.key === 'home') {
+      const m = v.slice(0, ta.selectionStart).match(/(^|\s)@(\w*)$/);
+      if (m) {
+        kind = 'agent';
+        const q = m[2].toLowerCase();
+        items = state.agents.filter((a) => a.name.toLowerCase().includes(q) || a.client.toLowerCase().includes(q));
+      }
+    }
+    if (!items || !items.length) {
+      ui.slash = null;
+      pop.hidden = true;
+      pop.innerHTML = '';
+      return;
+    }
+    const idx = ui.slash && ui.slash.kind === kind ? Math.min(ui.slash.idx, items.length - 1) : 0;
+    ui.slash = { kind, items, idx };
+    pop.hidden = false;
+    pop.innerHTML = items
+      .map((it, i) =>
+        kind === 'cmd'
+          ? '<button type="button" class="slash-item" role="option" aria-selected="' +
+            (i === idx) +
+            '" data-action="slash-pick" data-value="' +
+            i +
+            '" data-testid="slash-item"><code>' +
+            it.cmd +
+            '</code><small>' +
+            esc((it.args ? it.args + ' · ' : '') + it.desc) +
+            '</small></button>'
+          : '<button type="button" class="slash-item" role="option" aria-selected="' +
+            (i === idx) +
+            '" data-action="slash-pick" data-value="' +
+            i +
+            '" data-testid="mention-item">' +
+            avatar(it, 'xs') +
+            '<span>' +
+            esc(it.name) +
+            '</span></button>',
+      )
+      .join('');
+  }
+  function pickSlash(i) {
+    const s = ui.slash;
+    const ta = $('#composer-input');
+    if (!s || !ta) return;
+    const it = s.items[i];
+    if (!it) return;
+    if (s.kind === 'cmd') ta.value = it.cmd + (it.args ? ' ' : '');
+    else {
+      const pos = ta.selectionStart;
+      ta.value = ta.value.slice(0, pos).replace(/(^|\s)@(\w*)$/, '$1') + ta.value.slice(pos);
+      ui.mode = 'agent';
+      ui.homeAgent = it.id;
+    }
+    ui.slash = null;
+    ui.draft[ta.dataset.key] = ta.value;
+    if (s.kind === 'agent') {
+      render();
+      focusComposerSoon();
+      toast('Agent set to ' + it.name);
+    } else {
+      ta.focus();
+      onComposerInput(ta);
+    }
+  }
+  function updateKb() {
+    const s = $('#kb-slot');
+    if (s)
+      s.innerHTML = docTable(globalDocs(), {
+        showAgent: true,
+        selectable: true,
+        filtered: !!(ui.kb.q || ui.kb.agent !== 'all'),
+      });
+    const t = $('[data-testid="kb-total"]');
+    if (t) t.textContent = plural(globalDocs().length, 'document');
+    const n = [...ui.kb.sel].filter((id) => getDoc(id)).length;
+    const c = $('[data-testid="selected-count"]');
+    if (c) c.textContent = n;
+    const b = $('[data-testid="btn-bulk-delete"]');
+    if (b) b.disabled = !n;
+  }
+
+  /* =================== Click handler =================== */
+  document.addEventListener('click', (e) => {
+    const t = e.target;
+    if (t.matches && t.matches('[data-overlay]')) {
+      if (ui.palette) closePalette();
+      else closeModal();
+      return;
+    }
+    const el = t.closest('[data-action]');
+    if (ui.pop && !t.closest('.pop') && !(el && el.dataset.action === 'pop')) closePop();
+    if (!el || el.matches('input')) return;
+    if (el.getAttribute('aria-disabled') === 'true') return;
+    const a = el.dataset.action,
+      id = el.dataset.id,
+      val = el.dataset.value;
+    if (a !== 'pop' && el.closest('.pop')) closePop();
+    const chatNow = route.name === 'chat' ? getChat(route.id) : null;
+    switch (a) {
+      case 'pop':
+        e.preventDefault();
+        openPop(val, el, id);
+        break;
+      case 'mic': {
+        if (!caps.dictation) break;
+        if (ui.listening) {
+          caps.dictation.stop().catch(() => {});
+          break;
+        }
+        caps.dictation.start().catch((err) => {
+          const c = err && err.code;
+          if (c === 'not_granted') toast('Microphone access wasn’t allowed. You can keep typing.', 'error');
+          else if (c === 'unavailable') {
+            caps.dictation = null;
+            render();
+            toast('Voice input isn’t available here.', 'error');
+          } else if (c === 'rate_limited') toast('Voice input is busy. Try again in a moment.', 'error');
+          else if (c && c !== 'stopped' && c !== 'dismissed') toast('Voice input couldn’t start.', 'error');
+        });
+        break;
+      }
+      case 'speak': {
+        const f = findMsg(id);
+        if (!f || !caps.tts) break;
+        if (ui.speaking === id) {
+          caps.tts.stop();
+          ui.speaking = null;
+          render();
+          break;
+        }
+        const txt = clip(plain(f.msg.text) + (f.msg.excerpts || []).map((x) => ' ' + x.text).join(''), 1990);
+        ui.speaking = id;
+        render();
+        caps.tts
+          .speak(txt)
+          .then(() => {
+            if (ui.speaking === id) {
+              ui.speaking = null;
+              render();
+            }
+          })
+          .catch((err) => {
+            if (ui.speaking === id) ui.speaking = null;
+            const c = err && err.code;
+            if (c === 'not_granted') caps.tts = null;
+            else if (c === 'no_gesture') toast('Click the speaker again to start reading.', 'error');
+            else if (c && c !== 'stopped') toast('Couldn’t read this answer aloud.', 'error');
+            render();
+          });
+        break;
+      }
+      case 'open-side':
+        if (innerWidth <= 820) ui.sideOpen = true;
+        else {
+          state.settings.sidebarCollapsed = false;
+          save();
+        }
+        render();
+        break;
+      case 'close-side':
+        ui.sideOpen = false;
+        render();
+        break;
+      case 'toggle-sidebar':
+        toggleSidebar();
+        break;
+      case 'nav-back':
+        history.back();
+        break;
+      case 'nav-forward':
+        history.forward();
+        break;
+      case 'open-palette':
+        openPalette();
+        break;
+      case 'toggle-section':
+        state.settings.sections[val] = !state.settings.sections[val];
+        save();
+        render();
+        break;
+      case 'toggle-theme':
+        toggleTheme();
+        break;
+      case 'toggle-temp':
+        ui.temp = !ui.temp;
+        render();
+        toast(ui.temp ? 'Temporary chat on. It won’t be saved after you reload.' : 'Temporary chat off');
+        break;
+      case 'go':
+        go(val);
+        break;
+      case 'set-mode':
+        ui.mode = val;
+        render();
+        focusComposerSoon();
+        break;
+      case 'pick-agent':
+        ui.homeAgent = val;
+        ui.mode = 'agent';
+        render();
+        focusComposerSoon();
+        break;
+      case 'set-model':
+        if (val === 'live' && !liveAllowed()) break;
+        ui.model = val;
+        render();
+        toast(val === 'live' ? 'Switched to Nova Live' : 'Switched to Nova Local');
+        break;
+      case 'set-effort':
+        ui.effort = val;
+        render();
+        break;
+      case 'set-chat-filter':
+        ui.chatFilter = val;
+        render();
+        break;
+      case 'composer-upload': {
+        const aid = chatNow ? chatNow.agentId : ui.mode === 'agent' ? ui.homeAgent : null;
+        if (!aid) {
+          toast('Switch to Agent mode and pick an agent to upload documents.', 'error');
+          break;
+        }
+        ui.uploadTarget = aid;
+        const f = $('#composer-file');
+        if (f) f.click();
+        break;
+      }
+      case 'insert-prompt':
+        openModal({ type: 'prompt-picker', q: '' });
+        break;
+      case 'insert-slash': {
+        const ta = $('#composer-input');
+        if (ta) {
+          ta.value = '/';
+          ta.focus();
+          onComposerInput(ta);
+        }
+        break;
+      }
+      case 'pick-prompt': {
+        const p = state.prompts.find((x) => x.id === id);
+        const ta = $('#composer-input');
+        if (!p || !ta) break;
+        const key = ta.dataset.key;
+        ui.draft[key] = (ui.draft[key] ? ui.draft[key].replace(/\s+$/, '') + '\n' : '') + p.text;
+        closeModal();
+        render();
+        focusComposerSoon();
+        break;
+      }
+      case 'slash-pick':
+        pickSlash(+val);
+        break;
+      case 'stop':
+        stopGen();
+        break;
+      case 'send-text':
+        if (chatNow) sendMessage(chatNow, val);
+        else startChat(val);
+        break;
+      case 'jump': {
+        const th = $('#thread');
+        if (th) {
+          th.scrollTop = th.scrollHeight;
+          ui.stick = true;
+          el.hidden = true;
+        }
+        break;
+      }
+      case 'copy-msg': {
+        const f = findMsg(id);
+        if (f)
+          copyText(
+            (f.msg.text || '') +
+              ((f.msg.excerpts || []).length
+                ? '\n\nSources:\n' + f.msg.excerpts.map((x) => '- ' + x.text + ' (' + x.doc + ')').join('\n')
+                : ''),
+          );
+        break;
+      }
+      case 'regenerate':
+      case 'retry': {
+        const f = findMsg(id);
+        if (f) regenerate(f.chat);
+        break;
+      }
+      case 'feedback-up': {
+        const f = findMsg(id);
+        if (!f) break;
+        f.msg.feedback = f.msg.feedback === 'up' ? null : 'up';
+        f.msg.feedbackReason = null;
+        save();
+        render();
+        if (f.msg.feedback) toast('Thanks for the feedback');
+        break;
+      }
+      case 'feedback-down': {
+        const f = findMsg(id);
+        if (!f) break;
+        if (f.msg.feedback === 'down') {
+          f.msg.feedback = null;
+          f.msg.feedbackReason = null;
+          save();
+          render();
+          break;
+        }
+        openModal({ type: 'feedback', id, values: {} });
+        break;
+      }
+      case 'edit-msg':
+        if (ui.gen) break;
+        ui.editing = id;
+        render();
+        {
+          const x = $('#edit-input');
+          if (x) {
+            x.focus();
+            x.setSelectionRange(x.value.length, x.value.length);
+          }
+        }
+        break;
+      case 'cancel-edit':
+        ui.editing = null;
+        render();
+        break;
+      case 'open-source':
+        openModal({ type: 'doc', id, hl: +val });
+        break;
+      case 'pin-chat': {
+        const c = getChat(id);
+        if (!c) break;
+        c.pinned = !c.pinned;
+        save();
+        render();
+        toast(c.pinned ? 'Chat pinned' : 'Chat unpinned');
+        break;
+      }
+      case 'rename-chat': {
+        const c = getChat(id);
+        if (c) openModal({ type: 'rename', id, values: { title: c.title } });
+        break;
+      }
+      case 'export-chat': {
+        const c = getChat(id);
+        if (c)
+          saveFile(
+            autoTitle(c.title)
+              .replace(/[^a-z0-9]+/gi, '-')
+              .replace(/^-|-$/g, '')
+              .toLowerCase()
+              .slice(0, 50) + '.md',
+            chatMarkdown(c),
+            'Chat exported',
+          );
+        break;
+      }
+      case 'delete-chat':
+        deleteChat(id);
+        break;
+      case 'pin-agent': {
+        const ag = getAgent(id);
+        if (!ag) break;
+        ag.pinned = !ag.pinned;
+        save();
+        render();
+        toast(ag.pinned ? 'Agent pinned' : 'Agent unpinned');
+        break;
+      }
+      case 'start-agent-chat':
+        ui.mode = 'agent';
+        ui.homeAgent = id;
+        go('new');
+        focusComposerSoon();
+        break;
+      case 'agent-starter':
+        ui.mode = 'agent';
+        ui.homeAgent = id;
+        startChat(val);
+        break;
+      case 'duplicate-agent':
+        duplicateAgent(id);
+        break;
+      case 'delete-agent':
+        deleteAgent(id);
+        break;
+      case 'clear-agent-filters':
+        ui.agentQ = '';
+        ui.agentSource = 'all';
+        render();
+        break;
+      case 'clear-agent-chats': {
+        const ag = getAgent(id);
+        if (!ag) break;
+        confirmBox(
+          'Clear all chats?',
+          'Every chat with “' + ag.name + '” will be deleted. Documents stay.',
+          'Clear chats',
+          true,
+          () => {
+            if (ui.gen) {
+              const gc = getChat(ui.gen.chatId);
+              if (gc && gc.agentId === id) stopGen();
+            }
+            state.chats = state.chats.filter((c) => c.agentId !== id);
+            save();
+            render();
+            toast('Chats cleared');
+          },
+        );
+        break;
+      }
+      case 'discard-config':
+        ui.cfg = null;
+        render();
+        toast('Changes discarded');
+        break;
+      case 'gen-instructions': {
+        const form = el.closest('form');
+        const isB = form.dataset.form === 'builder';
+        let v;
+        if (isB) {
+          ui.builder.values = readAgentForm(form, ui.builder.values);
+          v = ui.builder.values;
+        } else {
+          const ag = getAgent(form.dataset.id);
+          ui.cfg = { id: ag.id, values: readAgentForm(form, ag), errors: (ui.cfg && ui.cfg.errors) || {} };
+          v = ui.cfg.values;
+        }
+        const apply = (text) => {
+          v.instructions = clip(String(text || '').trim(), 1000);
+          (isB ? ui.builder : ui.cfg).errors.instructions = '';
+          ui.genLoading = false;
+          render();
+          toast('Instructions drafted. Review and edit them.');
+        };
+        if (ui.model === 'live' && caps.sample) {
+          ui.genLoading = true;
+          render();
+          caps
+            .sample(
+              'Write system instructions (max 900 characters) for an AI assistant that answers ERP migration questions for a consulting team.\nAgent name: ' +
+                (v.name || '') +
+                '\nClient: ' +
+                (v.client || '') +
+                '\nMigration: ' +
+                (v.source || '') +
+                ' to ' +
+                (v.target || '') +
+                '\nFocus: ' +
+                (v.description || 'general finance migration') +
+                '\nAnswer style: ' +
+                (v.tone || 'concise') +
+                '\nReturn only the instructions: one sentence saying who the assistant is, then short "- " bullet lines. No headings.',
+              { modelTier: 'quick', cache: false },
+            )
+            .then((r) => {
+              state.usage.liveCalls++;
+              apply(r.text);
+            })
+            .catch((err) => {
+              toast(liveErrorCopy(err && err.code) + ' Used the offline draft instead.', 'error');
+              apply(genInstructionsLocal(v));
+            });
+        } else apply(genInstructionsLocal(v));
+        break;
+      }
+      case 'cancel-builder': {
+        const b = ui.builder;
+        if (b && (b.values.name || b.values.client || b.files.length))
+          confirmBox('Discard this agent?', 'Nothing has been saved yet.', 'Discard', true, () => {
+            ui.builder = null;
+            go('agents');
+          });
+        else {
+          ui.builder = null;
+          go('agents');
+        }
+        break;
+      }
+      case 'builder-back': {
+        const form = el.closest('form');
+        ui.builder.values = readAgentForm(form, ui.builder.values);
+        ui.builder.errors = {};
+        ui.builder.step--;
+        render();
+        break;
+      }
+      case 'unqueue': {
+        const form = el.closest('form');
+        if (form) ui.builder.values = readAgentForm(form, ui.builder.values);
+        ui.builder.files.splice(+val, 1);
+        render();
+        break;
+      }
+      case 'view-doc':
+        openModal({ type: 'doc', id });
+        break;
+      case 'ask-doc': {
+        const d = getDoc(id);
+        if (!d) break;
+        ui.mode = 'agent';
+        ui.homeAgent = d.agentId;
+        ui.draft.home = 'About ' + d.name + ': ';
+        closeModal();
+        go('new');
+        focusComposerSoon();
+        break;
+      }
+      case 'delete-doc': {
+        const d = getDoc(id);
+        if (!d) break;
+        confirmBox(
+          'Delete document?',
+          '“' +
+            d.name +
+            '” will be removed from ' +
+            ((getAgent(d.agentId) || {}).name || 'this agent') +
+            '. Existing answers keep their citations.',
+          'Delete document',
+          true,
+          () => {
+            state.docs = state.docs.filter((x) => x.id !== id);
+            ui.kb.sel.delete(id);
+            save();
+            render();
+            toast('Document deleted');
+          },
+        );
+        break;
+      }
+      case 'bulk-delete': {
+        const ids = [...ui.kb.sel].filter((x) => getDoc(x));
+        if (!ids.length) break;
+        confirmBox(
+          'Delete ' + plural(ids.length, 'document') + '?',
+          'The selected documents will be removed from their agents.',
+          'Delete',
+          true,
+          () => {
+            state.docs = state.docs.filter((d) => !ids.includes(d.id));
+            ui.kb.sel.clear();
+            save();
+            render();
+            toast('Deleted ' + plural(ids.length, 'document'));
+          },
+        );
+        break;
+      }
+      case 'copy-doc': {
+        const d = getDoc(id);
+        if (d) copyText(d.content);
+        break;
+      }
+      case 'summarize-doc': {
+        const d = getDoc(id);
+        const m = ui.modal;
+        if (!d || !m) break;
+        if (ui.model === 'live' && caps.sample) {
+          m.loading = true;
+          renderModal();
+          liveSummary(d)
+            .then((t) => {
+              if (ui.modal === m) {
+                m.loading = false;
+                m.summary = t;
+                renderModal();
+              }
+            })
+            .catch((err) => {
+              if (ui.modal === m) {
+                m.loading = false;
+                m.summary = localSummary(d);
+                renderModal();
+              }
+              toast(liveErrorCopy(err && err.code) + ' Showing the offline summary.', 'error');
+            });
+        } else {
+          m.summary = localSummary(d);
+          renderModal();
+        }
+        break;
+      }
+      case 'copy-batch': {
+        const r = ui.tools.batchResult || [];
+        copyText(
+          'Input,Best match,Target,Confidence\n' +
+            r
+              .map((x) =>
+                [x.input, x.source || '', x.target || '', x.conf ? x.conf + '%' : '']
+                  .map((c) => '"' + String(c).replace(/"/g, '""') + '"')
+                  .join(','),
+              )
+              .join('\n'),
+          'Copied as CSV',
+        );
+        break;
+      }
+      case 'reset-checklist':
+        state.checklists[id] = [];
+        save();
+        render();
+        break;
+      case 'copy-summary':
+        if (ui.tools.summary) copyText(ui.tools.summary.text);
+        break;
+      case 'new-prompt':
+        openModal({ type: 'prompt', values: { category: 'Mapping' } });
+        break;
+      case 'edit-prompt': {
+        const p = state.prompts.find((x) => x.id === id);
+        if (p) openModal({ type: 'prompt', id, values: Object.assign({}, p) });
+        break;
+      }
+      case 'delete-prompt': {
+        const p = state.prompts.find((x) => x.id === id);
+        if (p)
+          confirmBox('Delete prompt?', '“' + p.title + '” will be deleted.', 'Delete prompt', true, () => {
+            state.prompts = state.prompts.filter((x) => x.id !== id);
+            save();
+            render();
+            toast('Prompt deleted');
+          });
+        break;
+      }
+      case 'use-prompt':
+        usePrompt(id);
+        break;
+      case 'new-schedule':
+        openModal({
+          type: 'schedule',
+          values: {
+            agentId: (state.agents[0] || {}).id || '',
+            frequency: 'weekly',
+            day: 1,
+            dom: 1,
+            time: '09:00',
+            enabled: true,
+          },
+        });
+        break;
+      case 'edit-schedule': {
+        const s = state.schedules.find((x) => x.id === id);
+        if (s) openModal({ type: 'schedule', id, values: Object.assign({}, s) });
+        break;
+      }
+      case 'delete-schedule': {
+        const s = state.schedules.find((x) => x.id === id);
+        if (s)
+          confirmBox(
+            'Delete schedule?',
+            '“' + clip(s.question, 60) + '” will stop running.',
+            'Delete schedule',
+            true,
+            () => {
+              state.schedules = state.schedules.filter((x) => x.id !== id);
+              save();
+              render();
+              toast('Schedule deleted');
+            },
+          );
+        break;
+      }
+      case 'run-schedule': {
+        const s = state.schedules.find((x) => x.id === id);
+        if (s) runSchedule(s);
+        break;
+      }
+      case 'export-data':
+        saveFile(
+          'copilot-export-' + new Date().toISOString().slice(0, 10) + '.json',
+          JSON.stringify(Object.assign({}, state, { chats: state.chats.filter((c) => !c.temp) }), null, 2),
+          'Data exported',
+        );
+        break;
+      case 'clear-all-chats':
+        confirmBox(
+          'Clear all chats?',
+          'All of your chats will be deleted. Agents and documents stay.',
+          'Clear all chats',
+          true,
+          () => {
+            stopGen();
+            state.chats = state.chats.filter((c) => c.ownerId !== session.userId);
+            save();
+            render();
+            toast('Your chats were cleared');
+          },
+        );
+        break;
+      case 'reset-data':
+        confirmBox(
+          'Reset demo data?',
+          'This restores the sample agents, documents, chats, prompts and schedules, and deletes everything you added. Your preferences stay.',
+          'Reset data',
+          true,
+          () => {
+            stopGen();
+            const keep = state.settings;
+            state = freshState();
+            state.settings = keep;
+            seedChats();
+            ui.kb.sel.clear();
+            resetUiRefs();
+            ui.homeAgent = 'acme';
+            ui.draft = {};
+            save();
+            go('new');
+            toast('Demo data reset');
+          },
+        );
+        break;
+      case 'show-shortcuts':
+        openModal({ type: 'shortcuts' });
+        break;
+      case 'logout':
+        stopGen();
+        session = null;
+        saveSession();
+        ui.login = {
+          email: '',
+          remember: true,
+          errors: {},
+          banner: '',
+          loading: false,
+          showPw: false,
+          attempts: 0,
+          lockUntil: 0,
+          capsOn: false,
+        };
+        ui.modal = null;
+        go('login');
+        toast('Signed out');
+        break;
+      case 'forgot': {
+        const em = $('#login-email');
+        openModal({ type: 'forgot', values: { email: em ? em.value : '' } });
+        break;
+      }
+      case 'toggle-password': {
+        const em = $('#login-email'),
+          pw = $('#login-password');
+        ui.login.email = em ? em.value : '';
+        const pv = pw ? pw.value : '';
+        ui.login.showPw = !ui.login.showPw;
+        render();
+        const np = $('#login-password');
+        if (np) np.value = pv;
+        break;
+      }
+      case 'close-modal':
+        closeModal();
+        break;
+      case 'confirm-modal': {
+        const fn = ui.modal && ui.modal.onConfirm;
+        closeModal();
+        if (fn) fn();
+        break;
+      }
+      case 'palette-pick': {
+        const it = ui.palette && ui.palette.items[+val];
+        closePalette();
+        if (it) it.run();
+        break;
+      }
+    }
+  });
+
+  /* =================== Change handler =================== */
+  document.addEventListener('change', (e) => {
+    const t = e.target,
+      a = t.dataset.action;
+    if (a === 'select-doc') {
+      if (t.checked) ui.kb.sel.add(t.dataset.id);
+      else ui.kb.sel.delete(t.dataset.id);
+      updateKb();
+      return;
+    }
+    if (a === 'select-all-docs') {
+      globalDocs().forEach((d) => {
+        if (t.checked) ui.kb.sel.add(d.id);
+        else ui.kb.sel.delete(d.id);
+      });
+      updateKb();
+      return;
+    }
+    if (a === 'check-item') {
+      const id = t.dataset.id,
+        i = +t.dataset.value;
+      const arr = state.checklists[id] || [];
+      state.checklists[id] = t.checked ? arr.concat(i) : arr.filter((x) => x !== i);
+      save();
+      render();
+      return;
+    }
+    if (a === 'toggle-schedule') {
+      const s = state.schedules.find((x) => x.id === t.dataset.id);
+      if (s) {
+        s.enabled = t.checked;
+        save();
+        render();
+        toast(s.enabled ? 'Schedule resumed' : 'Schedule paused');
+      }
+      return;
+    }
+    if (a === 'toggle-setting') {
+      state.settings[t.dataset.value] = t.checked;
+      save();
+      render();
+      toast('Preferences saved');
+      return;
+    }
+    if (a === 'set-setting') {
+      state.settings[t.dataset.value] = t.value;
+      save();
+      render();
+      toast('Preferences saved');
+      return;
+    }
+    if (t.dataset.setting) {
+      const k = t.dataset.setting;
+      state.settings[k] = t.value;
+      if (k === 'effort') ui.effort = t.value;
+      if (k === 'defaultModel') ui.model = t.value === 'live' && caps.sample ? 'live' : 'local';
+      save();
+      render();
+      toast('Preferences saved');
+      return;
+    }
+    switch (t.id) {
+      case 'agent-source':
+        ui.agentSource = t.value;
+        $('#agent-grid').innerHTML = agentGrid();
+        break;
+      case 'agent-sort':
+        ui.agentSort = t.value;
+        $('#agent-grid').innerHTML = agentGrid();
+        break;
+      case 'kb-agent-filter':
+        ui.kb.agent = t.value;
+        updateKb();
+        break;
+      case 'kb-upload-agent':
+        ui.kb.uploadAgent = t.value;
+        break;
+      case 'tool-agent':
+        Object.assign(ui.tools, {
+          agent: t.value,
+          mapResult: null,
+          batchResult: null,
+          health: null,
+          healthDoc: '',
+          checkDoc: '',
+          sumDoc: '',
+          summary: null,
+          mapErr: '',
+          batchErr: '',
+          healthErr: '',
+          sumErr: '',
+        });
+        render();
+        break;
+      case 'health-doc':
+        ui.tools.healthDoc = t.value;
+        ui.tools.health = null;
+        ui.tools.healthErr = '';
+        render();
+        break;
+      case 'check-doc':
+        ui.tools.checkDoc = t.value;
+        render();
+        break;
+      case 'sum-doc':
+        ui.tools.sumDoc = t.value;
+        ui.tools.summary = null;
+        ui.tools.sumErr = '';
+        render();
+        break;
+      case 'prompt-cat':
+        ui.prompts.cat = t.value;
+        render();
+        break;
+      case 'sc-freq':
+        ui.modal.values = readSchedForm(t.form);
+        renderModal();
+        break;
+      case 'composer-file':
+        if (t.files.length) uploadFiles([...t.files], ui.uploadTarget);
+        t.value = '';
+        break;
+      case 'builder-file': {
+        const f = t.form || document.querySelector('[data-form="builder"]');
+        if (f) ui.builder.values = readAgentForm(f, ui.builder.values);
+        if (t.files.length) queueFiles([...t.files]);
+        t.value = '';
+        break;
+      }
+      case 'import-file':
+        if (t.files[0]) importData(t.files[0]);
+        t.value = '';
+        break;
+      default:
+        if (t.classList.contains('kb-file')) {
+          if (t.files.length) uploadFiles([...t.files], t.dataset.agent || ui.kb.uploadAgent);
+          t.value = '';
+        }
+    }
+  });
+  async function importData(file) {
+    if (extOf(file.name) !== 'json') {
+      toast('Choose a .json export file.', 'error');
+      return;
+    }
+    let obj;
+    try {
+      obj = JSON.parse(await file.text());
+    } catch (e) {
+      toast('That file isn’t valid JSON.', 'error');
+      return;
+    }
+    if (!obj || obj.v !== 2 || !Array.isArray(obj.agents) || !Array.isArray(obj.docs) || !Array.isArray(obj.chats)) {
+      toast('That file isn’t a Copilot export.', 'error');
+      return;
+    }
+    confirmBox(
+      'Import data?',
+      'This replaces your agents, documents, chats, prompts and schedules with the ' +
+        plural(obj.agents.length, 'agent') +
+        ' and ' +
+        plural(obj.docs.length, 'document') +
+        ' in “' +
+        file.name +
+        '”.',
+      'Import',
+      true,
+      () => {
+        stopGen();
+        state = Object.assign(freshState(), obj);
+        state.settings = Object.assign(defaultSettings(), obj.settings || {});
+        state.settings.sections = Object.assign({ pinned: true, chats: true }, state.settings.sections || {});
+        state.chats.forEach((c) =>
+          c.messages.forEach((m) => {
+            if (m.status && m.status !== 'done' && m.status !== 'error') m.status = 'stopped';
+          }),
+        );
+        resetUiRefs();
+        save();
+        go('new');
+        toast('Data imported');
+      },
+    );
+  }
+
+  /* =================== Input handler =================== */
+  document.addEventListener('input', (e) => {
+    const t = e.target;
+    if (t.id === 'composer-input') {
+      onComposerInput(t);
+      return;
+    }
+    if (t.dataset.counter) {
+      const c = document.getElementById(t.dataset.counter);
+      if (c) c.textContent = t.value.length + '/' + t.dataset.max;
+    }
+    if (t.dataset.out) {
+      const o = document.getElementById(t.dataset.out);
+      if (o) o.textContent = t.value;
+    }
+    switch (t.id) {
+      case 'agent-search':
+        ui.agentQ = t.value;
+        $('#agent-grid').innerHTML = agentGrid();
+        break;
+      case 'kb-search':
+        ui.kb.q = t.value;
+        updateKb();
+        break;
+      case 'agent-kb-filter': {
+        ui.agentKbQ = t.value;
+        const s = $('#doc-slot');
+        if (s && route.name === 'agent') {
+          const q = t.value.trim().toLowerCase();
+          s.innerHTML = docTable(
+            agentDocs(route.id)
+              .filter((d) => !q || d.name.toLowerCase().includes(q))
+              .sort((a, b) => b.uploadedAt - a.uploadedAt),
+            { filtered: !!q },
+          );
+        }
+        break;
+      }
+      case 'prompt-search':
+        ui.prompts.q = t.value;
+        render();
+        break;
+      case 'palette-input':
+        ui.palette.q = t.value;
+        ui.palette.idx = 0;
+        updatePalette();
+        break;
+      case 'picker-search': {
+        ui.modal.q = t.value;
+        renderModal();
+        const p = $('#picker-search');
+        if (p) {
+          p.focus();
+          p.setSelectionRange(p.value.length, p.value.length);
+        }
+        break;
+      }
+      case 'login-email':
+        ui.login.email = t.value;
+        break;
+      case 'map-q':
+        ui.tools.mapQ = t.value;
+        break;
+      case 'map-batch':
+        ui.tools.batch = t.value;
+        break;
+    }
+  });
+
+  /* =================== Submit handler =================== */
+  document.addEventListener('submit', (e) => {
+    const f = e.target,
+      kind = f.dataset.form;
+    if (!kind) return;
+    e.preventDefault();
+    const T = ui.tools;
+    if (kind === 'login') {
+      const L = ui.login;
+      if (L.loading || L.lockUntil > now()) return;
+      const email = f.elements.email.value.trim(),
+        pw = f.elements.password.value;
+      const errs = {};
+      if (!email) errs.email = 'Email is required';
+      else if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) errs.email = 'Enter a valid email address';
+      if (!pw) errs.password = 'Password is required';
+      L.email = email;
+      L.remember = f.elements.remember.checked;
+      L.errors = errs;
+      L.banner = '';
+      if (Object.keys(errs).length) {
+        render();
+        if (!errs.email && errs.password) {
+        }
+        const p = $('#login-password');
+        if (p && !errs.email) p.value = pw;
+        focusInvalid();
+        return;
+      }
+      L.loading = true;
+      render();
+      const p2 = $('#login-password');
+      if (p2) p2.value = pw;
+      setTimeout(() => {
+        L.loading = false;
+        if (email.toLowerCase() === DEMO.email && pw === DEMO.password) {
+          session = { email: DEMO.email, remember: L.remember, at: now() };
+          saveSession();
+          L.attempts = 0;
+          L.errors = {};
+          go('new');
+          toast('Signed in');
+        } else {
+          L.attempts++;
+          if (L.attempts >= 5) {
+            L.lockUntil = now() + 30000;
+            L.banner = '';
+          } else
+            L.banner =
+              'Invalid email or password.' +
+              (L.attempts >= 3 ? ' ' + plural(5 - L.attempts, 'attempt') + ' left before a 30-second lockout.' : '');
+          render();
+          const pp = $('#login-password');
+          if (pp) pp.focus();
+        }
+      }, 700);
+      return;
+    }
+    if (kind === 'composer') {
+      const ta = f.querySelector('textarea');
+      if (ui.slash && !(ui.slash.kind === 'cmd' && ui.slash.items.some((c) => c.cmd === ta.value.trim()))) {
+        pickSlash(ui.slash.idx);
+        return;
+      }
+      ui.slash = null;
+      const key = f.dataset.key;
+      if (key === 'home') startChat(ta.value);
+      else {
+        const c = getChat(key);
+        if (c) sendMessage(c, ta.value);
+      }
+      return;
+    }
+    if (kind === 'edit-msg') {
+      const v = f.elements.text.value.trim();
+      const fm = findMsg(f.dataset.id);
+      if (!fm) return;
+      if (!v) {
+        const er = f.querySelector('.err');
+        er.textContent = 'Message can’t be empty';
+        return;
+      }
+      const idx = fm.chat.messages.indexOf(fm.msg);
+      fm.msg.text = v;
+      fm.chat.messages = fm.chat.messages.slice(0, idx + 1);
+      ui.editing = null;
+      ui.stick = true;
+      respond(fm.chat, v);
+      return;
+    }
+    if (kind === 'builder') {
+      const b = ui.builder;
+      b.values = readAgentForm(f, b.values);
+      const errs = validateAgent(b.values, null, b.step);
+      b.errors = errs;
+      if (Object.keys(errs).length) {
+        render();
+        focusInvalid();
+        return;
+      }
+      if (b.step < 3) {
+        b.step++;
+        render();
+        const pg = $('.page');
+        if (pg) pg.scrollTop = 0;
+        return;
+      }
+      const v = b.values;
+      const all = validateAgent(v, null);
+      if (Object.keys(all).length) {
+        b.errors = all;
+        b.step = all.name || all.client || all.source ? 0 : all.instructions || all.description ? 1 : 2;
+        render();
+        focusInvalid();
+        return;
+      }
+      const ag = {
+        id: uid('a'),
+        name: v.name,
+        client: v.client,
+        source: v.source,
+        target: v.target || 'NetSuite',
+        color: v.color || 'cyan',
+        description: v.description || '',
+        instructions: v.instructions,
+        tone: v.tone || 'concise',
+        creativity: v.creativity != null ? v.creativity : 20,
+        kbOnly: v.kbOnly !== false,
+        citations: v.citations !== false,
+        followups: v.followups !== false,
+        starters: (v.starters || []).filter(Boolean),
+        pinned: false,
+        ownerId: session.userId,
+        createdAt: now(),
+      };
+      state.agents.push(ag);
+      b.files.forEach((x) =>
+        state.docs.push({
+          id: uid('d'),
+          agentId: ag.id,
+          name: x.name,
+          type: extOf(x.name),
+          size: x.size,
+          content: x.content,
+          uploadedAt: now(),
+        }),
+      );
+      ui.builder = null;
+      save();
+      go('agent-' + ag.id);
+      toast('Agent created');
+      return;
+    }
+    if (kind === 'agent-config') {
+      const ag = getAgent(f.dataset.id);
+      if (!ag) return;
+      const v = readAgentForm(f, ag);
+      const errs = validateAgent(v, ag.id);
+      if (Object.keys(errs).length) {
+        ui.cfg = { id: ag.id, values: v, errors: errs };
+        render();
+        focusInvalid();
+        return;
+      }
+      v.starters = (v.starters || []).filter(Boolean);
+      Object.assign(ag, v);
+      ui.cfg = null;
+      save();
+      render();
+      toast('Changes saved');
+      return;
+    }
+    if (kind === 'paste') {
+      if (!canUpload()) {
+        toast('Your admin has turned off document uploads.', 'error');
+        return;
+      }
+      const agentId = f.dataset.agent || ui.kb.uploadAgent;
+      const ag = getAgent(agentId);
+      const title = f.elements.title.value.trim(),
+        content = f.elements.content.value.trim();
+      const errs = {};
+      if (!ag) {
+        toast('Choose an agent to add the document to.', 'error');
+        return;
+      }
+      if (!title) errs.title = 'Document title is required';
+      else if (title.length < 3) errs.title = 'Title must be at least 3 characters';
+      if (!content) errs.content = 'Content is required';
+      else if (content.length < 20) errs.content = 'Content must be at least 20 characters';
+      const name = /\.(txt|csv|md|json)$/i.test(title) ? title : title + '.txt';
+      if (!errs.title && agentDocs(agentId).some((d) => d.name.toLowerCase() === name.toLowerCase()))
+        errs.title = 'A document with this name already exists';
+      if (!errs.content && extOf(name) === 'json') {
+        try {
+          JSON.parse(content);
+        } catch (x) {
+          errs.content = 'Content isn’t valid JSON';
+        }
+      }
+      ui.pasteErr = errs;
+      ui.pasteVal = { title, content };
+      if (Object.keys(errs).length) {
+        render();
+        focusInvalid();
+        return;
+      }
+      if (agentDocs(agentId).length >= MAX_DOCS) {
+        toast('An agent can have up to ' + MAX_DOCS + ' documents.', 'error');
+        return;
+      }
+      state.docs.push({
+        id: uid('d'),
+        agentId,
+        name,
+        type: extOf(name),
+        size: new Blob([content]).size,
+        content,
+        uploadedAt: now(),
+      });
+      ui.pasteErr = null;
+      ui.pasteVal = null;
+      save();
+      render();
+      toast('Document added to ' + ag.name);
+      return;
+    }
+    if (kind === 'mapper') {
+      const q = f.elements.q.value.trim();
+      T.mapQ = q;
+      T.mapErr = '';
+      if (!q) {
+        T.mapErr = 'Enter an account name';
+        T.mapResult = null;
+        render();
+        focusInvalid();
+        return;
+      }
+      if (q.length < 2) {
+        T.mapErr = 'Enter at least 2 characters';
+        render();
+        return;
+      }
+      T.mapResult = mapAccount(agentDocs(T.agent), getAgent(T.agent), q);
+      render();
+      return;
+    }
+    if (kind === 'mapper-batch') {
+      const lines = f.elements.batch.value
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      T.batch = f.elements.batch.value;
+      T.batchErr = '';
+      if (!lines.length) {
+        T.batchErr = 'Paste at least one account name';
+        T.batchResult = null;
+        render();
+        return;
+      }
+      if (lines.length > 50) {
+        T.batchErr = 'You can map up to 50 accounts at a time';
+        render();
+        return;
+      }
+      T.batchResult = lines.map((l) => {
+        const r = mapAccount(agentDocs(T.agent), getAgent(T.agent), l)[0];
+        return { input: l, source: r ? r.source : '', target: r ? r.target : '', conf: r ? r.conf : 0 };
+      });
+      render();
+      toast('Mapped ' + plural(lines.length, 'account'));
+      return;
+    }
+    if (kind === 'health') {
+      const d = getDoc(f.elements['health-doc'] ? f.elements['health-doc'].value : T.healthDoc);
+      T.healthErr = '';
+      if (!d) {
+        T.healthErr = 'Select a CSV document';
+        render();
+        return;
+      }
+      T.healthDoc = d.id;
+      T.health = Object.assign(healthCheck(d), { name: d.name });
+      render();
+      return;
+    }
+    if (kind === 'summarize') {
+      const d = getDoc(T.sumDoc);
+      T.sumErr = '';
+      if (!d) {
+        T.sumErr = 'Select a document';
+        render();
+        return;
+      }
+      if (ui.model === 'live' && caps.sample) {
+        T.sumLoading = true;
+        render();
+        liveSummary(d)
+          .then((t) => {
+            T.sumLoading = false;
+            T.summary = { text: t, live: true };
+            render();
+          })
+          .catch((err) => {
+            T.sumLoading = false;
+            T.summary = { text: localSummary(d), live: false };
+            render();
+            toast(liveErrorCopy(err && err.code) + ' Showing the offline summary.', 'error');
+          });
+      } else {
+        T.summary = { text: localSummary(d), live: false };
+        render();
+      }
+      return;
+    }
+    if (kind === 'prompt') {
+      const id = f.dataset.id;
+      const v = {
+        title: f.elements.title.value.trim(),
+        category: f.elements.category.value,
+        text: f.elements.text.value.trim(),
+      };
+      const errs = {};
+      if (!v.title) errs.title = 'Title is required';
+      else if (v.title.length < 3) errs.title = 'Title must be at least 3 characters';
+      else if (v.title.length > 60) errs.title = 'Title must be 60 characters or fewer';
+      else if (state.prompts.some((p) => p.id !== id && p.title.toLowerCase() === v.title.toLowerCase()))
+        errs.title = 'A prompt with this title already exists';
+      if (!v.text) errs.text = 'Prompt text is required';
+      else if (v.text.length < 10) errs.text = 'Prompt must be at least 10 characters';
+      if (Object.keys(errs).length) {
+        ui.modal.values = v;
+        ui.modal.errors = errs;
+        renderModal();
+        return;
+      }
+      if (id)
+        Object.assign(
+          state.prompts.find((p) => p.id === id),
+          v,
+        );
+      else state.prompts.push(Object.assign({ id: uid('p'), createdAt: now() }, v));
+      save();
+      closeModal();
+      render();
+      toast(id ? 'Prompt updated' : 'Prompt saved');
+      return;
+    }
+    if (kind === 'schedule') {
+      const id = f.dataset.id;
+      const v = readSchedForm(f);
+      const errs = {};
+      if (!v.agentId) errs.agentId = 'Select an agent';
+      if (!v.question) errs.question = 'Question is required';
+      else if (v.question.length < 10) errs.question = 'Question must be at least 10 characters';
+      if (!/^\d{2}:\d{2}$/.test(v.time || '')) errs.time = 'Choose a time';
+      if (v.frequency === 'monthly') {
+        const n = +v.dom;
+        if (!Number.isInteger(n) || n < 1 || n > 28) errs.dom = 'Enter a day from 1 to 28';
+        else v.dom = n;
+      }
+      if (
+        !errs.question &&
+        state.schedules.some(
+          (s) =>
+            s.id !== id &&
+            s.agentId === v.agentId &&
+            s.frequency === v.frequency &&
+            s.question.toLowerCase() === v.question.toLowerCase(),
+        )
+      )
+        errs.question = 'This schedule already exists';
+      if (Object.keys(errs).length) {
+        ui.modal.values = v;
+        ui.modal.errors = errs;
+        renderModal();
+        return;
+      }
+      if (id)
+        Object.assign(
+          state.schedules.find((s) => s.id === id),
+          v,
+        );
+      else state.schedules.push(Object.assign({ id: uid('s'), lastRun: null, createdAt: now() }, v));
+      save();
+      closeModal();
+      render();
+      toast(id ? 'Schedule updated' : 'Schedule created');
+      return;
+    }
+    if (kind === 'feedback') {
+      const r = f.querySelector('input[name=reason]:checked');
+      const v = { reason: r ? r.value : '', comment: f.elements.comment.value.trim() };
+      const errs = {};
+      if (!v.reason) errs.reason = 'Choose a reason';
+      if (v.reason === 'Other' && v.comment.length < 5) errs.comment = 'Add a comment of at least 5 characters';
+      if (Object.keys(errs).length) {
+        ui.modal.values = v;
+        ui.modal.errors = errs;
+        renderModal();
+        return;
+      }
+      const fm = findMsg(f.dataset.id);
+      if (fm) {
+        fm.msg.feedback = 'down';
+        fm.msg.feedbackReason = v.reason + (v.comment ? ': ' + v.comment : '');
+        save();
+      }
+      closeModal();
+      render();
+      toast('Thanks for the feedback');
+      return;
+    }
+    if (kind === 'rename') {
+      const v = f.elements.title.value.trim();
+      const c = getChat(ui.modal.id);
+      if (!v) {
+        ui.modal.values = { title: v };
+        ui.modal.errors = { title: 'Chat name is required' };
+        renderModal();
+        return;
+      }
+      if (v.length > 80) {
+        ui.modal.values = { title: v };
+        ui.modal.errors = { title: 'Chat name must be 80 characters or fewer' };
+        renderModal();
+        return;
+      }
+      if (c) {
+        c.title = v;
+        c.renamed = true;
+        save();
+      }
+      closeModal();
+      render();
+      toast('Chat renamed');
+      return;
+    }
+    if (kind === 'profile') {
+      const n = f.elements.name.value.trim(),
+        o = f.elements.org.value.trim();
+      const errs = {};
+      if (!n) errs.name = 'Display name is required';
+      else if (n.length < 2) errs.name = 'Display name must be at least 2 characters';
+      else if (n.length > 40) errs.name = 'Display name must be 40 characters or fewer';
+      if (!o) errs.org = 'Organization is required';
+      ui.profileErr = errs;
+      if (Object.keys(errs).length) {
+        render();
+        focusInvalid();
+        return;
+      }
+      state.settings.displayName = n;
+      state.settings.org = o;
+      ui.profileErr = null;
+      save();
+      render();
+      toast('Profile saved');
+      return;
+    }
+    if (kind === 'forgot') {
+      const em = f.elements.email.value.trim();
+      if (!em || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(em)) {
+        ui.modal.values = { email: em };
+        ui.modal.errors = { email: em ? 'Enter a valid email address' : 'Email is required' };
+        renderModal();
+        return;
+      }
+      closeModal();
+      toast('If an account exists for ' + em + ', we sent a reset link.');
+      return;
+    }
+  });
+
+  /* =================== Keyboard =================== */
+  const isTyping = (el) => el && (el.matches('input,textarea,select') || el.isContentEditable);
+  document.addEventListener('keydown', (e) => {
+    const t = e.target;
+    const mod = e.ctrlKey || e.metaKey;
+    if (t.id === 'login-password' || t.id === 'login-email') {
+      const on = !!(e.getModifierState && e.getModifierState('CapsLock'));
+      ui.login.capsOn = on;
+      const w = $('#caps-warn');
+      if (w) w.hidden = !on;
+    }
+    if (t.id === 'palette-input' && ui.palette) {
+      const n = (ui.palette.items || []).length;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (n) {
+          ui.palette.idx = (ui.palette.idx + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
+          updatePalette();
+        }
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const it = ui.palette.items[ui.palette.idx];
+        closePalette();
+        if (it) it.run();
+        return;
+      }
+    }
+    if (t.id === 'composer-input') {
+      if (ui.slash) {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          const n = ui.slash.items.length;
+          ui.slash.idx = (ui.slash.idx + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
+          updateSlash(t);
+          return;
+        }
+        if (
+          (e.key === 'Enter' || e.key === 'Tab') &&
+          !(e.key === 'Enter' && ui.slash.kind === 'cmd' && ui.slash.items.some((c) => c.cmd === t.value.trim()))
+        ) {
+          e.preventDefault();
+          pickSlash(ui.slash.idx);
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          ui.slash = null;
+          const p = $('#slash-pop');
+          if (p) p.hidden = true;
+          return;
+        }
+      }
+      if (e.key === 'Enter' && !e.isComposing && ((state.settings.enterToSend && !e.shiftKey && !mod) || mod)) {
+        e.preventDefault();
+        t.form.requestSubmit();
+        return;
+      }
+    }
+    if (mod && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      if (!session) return;
+      ui.palette ? closePalette() : openPalette();
+      return;
+    }
+    if (!session) return;
+    if (mod && e.shiftKey && e.key.toLowerCase() === 'o') {
+      e.preventDefault();
+      go('new');
+      focusComposerSoon();
+      return;
+    }
+    if (mod && !e.shiftKey && e.key.toLowerCase() === 'b') {
+      e.preventDefault();
+      toggleSidebar();
+      return;
+    }
+    if (mod && e.key === '/') {
+      e.preventDefault();
+      openModal({ type: 'shortcuts' });
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (ui.pop) {
+        e.preventDefault();
+        closePop();
+        return;
+      }
+      if (ui.palette) {
+        e.preventDefault();
+        closePalette();
+        return;
+      }
+      if (ui.modal) {
+        e.preventDefault();
+        closeModal();
+        return;
+      }
+      if (ui.editing) {
+        e.preventDefault();
+        ui.editing = null;
+        render();
+        return;
+      }
+      if (ui.sideOpen) {
+        e.preventDefault();
+        ui.sideOpen = false;
+        render();
+        return;
+      }
+    }
+    if (e.key === '/' && !mod && !isTyping(t) && !ui.modal && !ui.palette) {
+      const c = $('#composer-input');
+      if (c) {
+        e.preventDefault();
+        c.focus();
+      }
+    }
+  });
+  document.addEventListener('keyup', (e) => {
+    if (e.target.id === 'login-password' || e.target.id === 'login-email') {
+      const on = !!(e.getModifierState && e.getModifierState('CapsLock'));
+      ui.login.capsOn = on;
+      const w = $('#caps-warn');
+      if (w) w.hidden = !on;
+    }
+  });
+
+  /* =================== Drag and drop, scroll, routing =================== */
+  ['dragenter', 'dragover'].forEach((ev) =>
+    document.addEventListener(ev, (e) => {
+      const z = e.target.closest && e.target.closest('[data-drop]');
+      if (z) {
+        e.preventDefault();
+        z.classList.add('drag');
+      }
+    }),
+  );
+  ['dragleave', 'drop'].forEach((ev) =>
+    document.addEventListener(ev, (e) => {
+      const z = e.target.closest && e.target.closest('[data-drop]');
+      if (!z) return;
+      e.preventDefault();
+      z.classList.remove('drag');
+      if (ev === 'drop' && e.dataTransfer && e.dataTransfer.files.length) {
+        const files = [...e.dataTransfer.files];
+        const k = z.dataset.drop;
+        if (k === 'builder') {
+          const f = document.querySelector('[data-form="builder"]');
+          if (f) ui.builder.values = readAgentForm(f, ui.builder.values);
+          queueFiles(files);
+        } else uploadFiles(files, k === 'global' ? ui.kb.uploadAgent : k);
+      }
+    }),
+  );
+  document.addEventListener(
+    'scroll',
+    (e) => {
+      if (!e.target || e.target.id !== 'thread') return;
+      const th = e.target;
+      ui.stick = th.scrollHeight - th.scrollTop - th.clientHeight < 80;
+      const j = $('#jump');
+      if (j) j.hidden = ui.stick;
+    },
+    true,
+  );
+  window.addEventListener('hashchange', () => {
+    ui.sideOpen = false;
+    ui.pop = null;
+    ui.palette = null;
+    ui.modal = null;
+    ui.editing = null;
+    ui.slash = null;
+    ui.pasteErr = null;
+    ui.pasteVal = null;
+    ui.profileErr = null;
+    ui.stick = true;
+    const h = location.hash.slice(1);
+    if (h !== 'create-agent') ui.builder = null;
+    if (!/^agent-[a-z0-9]+-config$/.test(h)) ui.cfg = null;
+    render();
+  });
+  window.addEventListener('popstate', () => {
+    ui.stick = true;
+  });
+  window.addEventListener('resize', () => {
+    if (ui.pop) closePop();
+  });
+  setInterval(() => {
+    if (session) return;
+    const L = ui.login;
+    if (!L.lockUntil) return;
+    const el = $('[data-testid="login-lockout"]');
+    if (L.lockUntil > now()) {
+      if (el)
+        el.textContent =
+          'Too many failed attempts. Try again in ' + Math.ceil((L.lockUntil - now()) / 1000) + ' seconds.';
+    } else {
+      L.lockUntil = 0;
+      L.attempts = 0;
+      L.banner = '';
+      render();
+    }
+  }, 1000);
+
+  /* =================== Roles, users, policy =================== */
+  IC.chat = 'M5 5h14v10H9l-4 4z';
+  const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  const cap1 = (s) =>
+    String(s || '')
+      .charAt(0)
+      .toUpperCase() + String(s || '').slice(1);
+  function seedUsers() {
+    const t = now();
+    return [
+      {
+        id: 'u-admin',
+        name: 'Aisha Admin',
+        email: 'admin@demo.com',
+        password: 'Admin@123',
+        role: 'admin',
+        provider: 'email',
+        status: 'active',
+        createdAt: t - 40 * DAY,
+        lastLogin: null,
+      },
+      {
+        id: 'u-user',
+        name: 'Demo Consultant',
+        email: 'consultant@demo.com',
+        password: 'Test@123',
+        role: 'user',
+        provider: 'email',
+        status: 'active',
+        createdAt: t - 30 * DAY,
+        lastLogin: null,
+      },
+      {
+        id: 'u-google',
+        name: 'Priya Sharma',
+        email: 'priya.sharma@gmail.com',
+        password: null,
+        role: 'user',
+        provider: 'google',
+        status: 'active',
+        createdAt: t - 20 * DAY,
+        lastLogin: null,
+      },
+      {
+        id: 'u-apple',
+        name: 'Rahul Iyer',
+        email: 'rahul.iyer@icloud.com',
+        password: null,
+        role: 'user',
+        provider: 'apple',
+        status: 'active',
+        createdAt: t - 12 * DAY,
+        lastLogin: null,
+      },
+      {
+        id: 'u-suspended',
+        name: 'Sam Suspended',
+        email: 'suspended@demo.com',
+        password: 'Test@123',
+        role: 'user',
+        provider: 'email',
+        status: 'suspended',
+        createdAt: t - 8 * DAY,
+        lastLogin: null,
+      },
+    ];
+  }
+  function freshState() {
+    return {
+      v: 2,
+      settings: defaultSettings(),
+      agents: seedAgents().map((a) => Object.assign(a, { ownerId: 'u-admin' })),
+      docs: seedDocs(),
+      chats: [],
+      prompts: seedPrompts(),
+      schedules: seedSchedules(),
+      checklists: {},
+      usage: { questions: 0, liveCalls: 0 },
+      users: seedUsers(),
+      audit: [],
+      policy: { allowLive: true, allowUploads: true, allowAgentCreate: true },
+    };
+  }
+  if (!Array.isArray(state.users)) state.users = seedUsers();
+  state.audit = state.audit || [];
+  state.policy = Object.assign({ allowLive: true, allowUploads: true, allowAgentCreate: true }, state.policy || {});
+  state.agents.forEach((a) => {
+    if (!a.ownerId) a.ownerId = 'u-admin';
+  });
+  state.chats.forEach((c) => {
+    if (!c.ownerId) c.ownerId = 'u-user';
+  });
+  if (session && !session.userId) session = null;
+  ui.mode = 'ask';
+  const me = () => (session ? state.users.find((u) => u.id === session.userId) || null : null);
+  const isAdmin = () => {
+    const u = me();
+    return !!u && u.role === 'admin';
+  };
+  const liveAllowed = () => !!caps.sample && (isAdmin() || state.policy.allowLive);
+  const canUpload = () => isAdmin() || state.policy.allowUploads;
+  const canCreateAgent = () => isAdmin() || state.policy.allowAgentCreate;
+  const canDeleteAgent = (a) => isAdmin() || (a && session && a.ownerId === session.userId);
+  const myChats = () => state.chats.filter((c) => session && c.ownerId === session.userId);
+  const userByEmail = (e) =>
+    state.users.find(
+      (u) =>
+        u.email.toLowerCase() ===
+        String(e || '')
+          .trim()
+          .toLowerCase(),
+    );
+  function audit(action, detail, actor) {
+    const u = actor || me();
+    state.audit.unshift({
+      id: uid('l'),
+      ts: now(),
+      actor: u ? u.email : ui.login.email || 'unknown',
+      role: u ? u.role : '-',
+      action,
+      detail: detail || '',
+    });
+    if (state.audit.length > 500) state.audit.length = 500;
+  }
+  function dbAccessPill() {
+    return (
+      '<span class="pill ' +
+      (isAdmin() ? 'role-admin' : '') +
+      '" data-testid="db-access">' +
+      (isAdmin() ? 'Database: read and write' : 'Database: read only') +
+      '</span>'
+    );
+  }
+
+  /* =================== SQL database (SQLite in the browser) =================== */
+  let SQL = null,
+    DB = null,
+    dbReady = false,
+    dbError = '';
+  const DB_KEY = 'erp-copilot-db-v1';
+  const TABLES = [
+    'companies',
+    'erp_modules',
+    'chart_of_accounts',
+    'customers',
+    'vendors',
+    'items',
+    'invoices',
+    'bills',
+    'payments',
+    'journal_entries',
+    'financial_statements',
+    'budgets',
+    'fx_rates',
+  ];
+  function b64(u8) {
+    let s = '';
+    for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+  function unb64(s) {
+    const b = atob(s);
+    const u = new Uint8Array(b.length);
+    for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+    return u;
+  }
+  function seedDb() {
+    const d = new SQL.Database();
+    d.run('PRAGMA foreign_keys=ON;');
+    d.exec(document.getElementById('seed-sql').textContent);
+    return d;
+  }
+  async function initDb() {
+    try {
+      SQL = await initSqlJs();
+      let saved = null;
+      try {
+        saved = localStorage.getItem(DB_KEY);
+      } catch (e) {}
+      if (saved) {
+        try {
+          DB = new SQL.Database(unb64(saved));
+          DB.exec('SELECT COUNT(*) FROM companies');
+        } catch (e) {
+          DB = null;
+        }
+      }
+      if (!DB) {
+        DB = seedDb();
+        saveDb(true);
+      }
+      DB.run('PRAGMA foreign_keys=ON;');
+    } catch (e) {
+      dbError = String((e && e.message) || e);
+      DB = null;
+    }
+    dbReady = true;
+  }
+  function saveDb(silent) {
+    try {
+      localStorage.setItem(DB_KEY, b64(DB.export()));
+    } catch (e) {
+      if (!silent)
+        toast('The database is too large for this browser’s storage, so changes won’t survive a reload.', 'error');
+    }
+    try {
+      DB.run('PRAGMA foreign_keys=ON;');
+    } catch (e) {}
+  }
+  function dbq(sql, params) {
+    const r = DB.exec(sql, params || []);
+    return r.length ? { cols: r[0].columns, rows: r[0].values } : { cols: [], rows: [] };
+  }
+  function dbq1(sql, params) {
+    const r = dbq(sql, params);
+    return r.rows[0] ? r.rows[0][0] : null;
+  }
+  function fillSql(sql, params) {
+    let i = 0;
+    return sql.replace(/\?/g, () => {
+      const v = (params || [])[i++];
+      return typeof v === 'number' ? String(v) : "'" + String(v).replace(/'/g, "''") + "'";
+    });
+  }
+  function fmtCell(v) {
+    if (v == null) return '—';
+    if (typeof v === 'number' && (Math.abs(v) >= 10000 || !Number.isInteger(v)))
+      return v.toLocaleString('en-US', { maximumFractionDigits: 2 });
+    return String(v);
+  }
+  function mdTable(cols, rows, max) {
+    max = max || 25;
+    let s =
+      '| ' +
+      cols.map((c) => c.replace(/_/g, ' ')).join(' | ') +
+      ' |\n|' +
+      cols.map(() => '---').join('|') +
+      '|\n' +
+      rows
+        .slice(0, max)
+        .map((r) => '| ' + r.map((v) => fmtCell(v).replace(/\|/g, '/').replace(/\n/g, ' ')).join(' | ') + ' |')
+        .join('\n');
+    if (rows.length > max)
+      s += '\nShowing ' + max + ' of ' + rows.length + ' rows. Ask a narrower question or use **/sql** with LIMIT.';
+    return s;
+  }
+  function companiesList() {
+    return dbq('SELECT company_id,name,industry,country,erp_system,legacy_system,implementation_status FROM companies')
+      .rows;
+  }
+  function findCompany(low) {
+    const m = low.match(/\bc(\d{3})\b/);
+    let best = null,
+      bl = 0;
+    for (const r of companiesList()) {
+      const id = r[0].toLowerCase(),
+        nm = r[1].toLowerCase();
+      if (m && id === 'c' + m[1]) return r;
+      if (low.includes(nm) && nm.length > bl) {
+        best = r;
+        bl = nm.length;
+        continue;
+      }
+      const w = nm.split(' ')[0];
+      if (w.length > 3 && w.length > bl && new RegExp('\\b' + w + '\\b').test(low)) {
+        best = r;
+        bl = w.length;
+      }
+    }
+    return best;
+  }
+  const DENY = 'Your role has read-only access to the company database. Ask an admin to make this change.';
+  function pending(verb, table, sql, params, count, summary, related, preview) {
+    return {
+      kind: 'db-write',
+      text: summary + ' Review the change below, then confirm or cancel.',
+      sql: fillSql(sql, params),
+      pending: { verb, table, sql, params: params || [], count, summary, related: related || [], status: 'pending' },
+      preview,
+    };
+  }
+  function tablesAnswer() {
+    const rows = TABLES.map((t) => [t, dbq1('SELECT COUNT(*) FROM ' + t)]);
+    return {
+      kind: 'db',
+      text:
+        'The company database has ' +
+        plural(TABLES.length, 'table') +
+        ':\n' +
+        mdTable(['table', 'rows'], rows, 50) +
+        '\nType **/schema invoices** to see a table’s columns.',
+      sql: "SELECT name FROM sqlite_master WHERE type = 'table'",
+    };
+  }
+  function schemaAnswer(t) {
+    t = (t || '').toLowerCase();
+    if (!t) return tablesAnswer();
+    if (!TABLES.includes(t))
+      return { kind: 'db-error', text: 'There’s no table called “' + t + '”. Type **/tables** to see them.' };
+    const r = dbq('PRAGMA table_info(' + t + ')');
+    return {
+      kind: 'db',
+      text:
+        'Columns in **' +
+        t +
+        '**:\n' +
+        mdTable(
+          ['column', 'type', 'primary key'],
+          r.rows.map((x) => [x[1], x[2], x[5] ? 'Yes' : '']),
+          60,
+        ),
+      sql: 'PRAGMA table_info(' + t + ')',
+    };
+  }
+  function sqlCommand(raw) {
+    let sql = String(raw || '')
+      .trim()
+      .replace(/;+\s*$/, '');
+    if (!sql) return { kind: 'db-error', text: 'The query is empty.' };
+    if (/;/.test(sql.replace(/'[^']*'/g, ''))) return { kind: 'db-denied', text: 'Run one statement at a time.', sql };
+    const verb = ((sql.match(/^\s*(\w+)/) || [])[1] || '').toLowerCase();
+    if (verb === 'select' || verb === 'with' || /^pragma\s+table_info/i.test(sql)) {
+      try {
+        const r = dbq(sql);
+        return {
+          kind: 'db',
+          text: r.rows.length
+            ? 'The query returned ' + plural(r.rows.length, 'row') + '.\n' + mdTable(r.cols, r.rows, 50)
+            : 'The query returned no rows.',
+          sql,
+        };
+      } catch (e) {
+        return { kind: 'db-error', text: 'SQL error: ' + e.message, sql };
+      }
+    }
+    if (!['delete', 'update', 'insert'].includes(verb))
+      return {
+        kind: 'db-denied',
+        text: 'Only SELECT, INSERT, UPDATE and DELETE statements can run from chat. Schema changes aren’t allowed.',
+        sql,
+      };
+    if (!isAdmin()) return { kind: 'db-denied', text: DENY, sql };
+    const tbl = ((sql.match(/^\s*(?:delete\s+from|update|insert\s+into)\s+(\w+)/i) || [])[1] || '').toLowerCase();
+    if (!TABLES.includes(tbl))
+      return { kind: 'db-error', text: 'Unknown table “' + tbl + '”. Type **/tables** to see the tables.', sql };
+    let count;
+    try {
+      if (verb === 'insert') count = 1;
+      else {
+        const w = sql.match(/\swhere\s([\s\S]+)$/i);
+        count = dbq1('SELECT COUNT(*) FROM ' + tbl + (w ? ' WHERE ' + w[1] : ''));
+      }
+    } catch (e) {
+      return { kind: 'db-error', text: 'SQL error: ' + e.message, sql };
+    }
+    if (!count) return { kind: 'db', text: 'No rows match, so nothing would change.', sql };
+    return pending(
+      verb,
+      tbl,
+      sql,
+      [],
+      count,
+      (verb === 'delete' ? 'Delete ' : verb === 'update' ? 'Update ' : 'Insert ') +
+        plural(count, 'row') +
+        ' in **' +
+        tbl +
+        '**' +
+        (verb === 'delete' && !/\swhere\s/i.test(sql) ? '. This removes every row in the table.' : '.'),
+    );
+  }
+  function deleteIntent(t, low) {
+    if (!isAdmin()) return { kind: 'db-denied', text: DENY };
+    if (/\busers?\b/.test(low))
+      return {
+        kind: 'db',
+        text: 'App users aren’t stored in the company database. Manage them in **Admin console › Users**.',
+      };
+    const map = {
+      INV: ['invoices', 'invoice_id'],
+      BILL: ['bills', 'bill_id'],
+      CUS: ['customers', 'customer_id'],
+      VEN: ['vendors', 'vendor_id'],
+      ITM: ['items', 'item_id'],
+      PAY: ['payments', 'payment_id'],
+      JE: ['journal_entries', 'je_id'],
+      MOD: ['erp_modules', 'module_id'],
+      BUD: ['budgets', 'budget_id'],
+      FS: ['financial_statements', 'fs_id'],
+    };
+    const idm = t.match(/\b(INV|BILL|CUS|VEN|ITM|PAY|JE|MOD|BUD|FS)-\d+\b/i);
+    if (idm) {
+      const [tb, col] = map[idm[1].toUpperCase()];
+      const id = idm[0].toUpperCase();
+      const row = dbq('SELECT * FROM ' + tb + ' WHERE ' + col + ' = ?', [id]);
+      if (!row.rows.length)
+        return { kind: 'db', text: 'I couldn’t find **' + id + '** in ' + tb + '. Nothing was deleted.' };
+      const rel = [];
+      if (tb === 'customers') rel.push(['invoices', dbq1('SELECT COUNT(*) FROM invoices WHERE customer_id = ?', [id])]);
+      if (tb === 'vendors') rel.push(['bills', dbq1('SELECT COUNT(*) FROM bills WHERE vendor_id = ?', [id])]);
+      return pending(
+        'delete',
+        tb,
+        'DELETE FROM ' + tb + ' WHERE ' + col + ' = ?',
+        [id],
+        1,
+        'Delete **' + id + '** from ' + tb + '.',
+        rel.filter((r) => r[1]),
+        mdTable(row.cols, row.rows),
+      );
+    }
+    const co = findCompany(low);
+    const sm = low.match(/\b(partially paid|pending approval|paid|overdue|open|approved)\s+(invoices|bills)\b/);
+    if (sm) {
+      const tb = sm[2],
+        st = sm[1].replace(/\b\w/g, (c) => c.toUpperCase());
+      const params = [st];
+      let sql = 'DELETE FROM ' + tb + ' WHERE status = ?';
+      if (co) {
+        sql += ' AND company_id = ?';
+        params.push(co[0]);
+      }
+      const n = dbq1(sql.replace(/^DELETE/, 'SELECT COUNT(*)'), params);
+      if (!n)
+        return { kind: 'db', text: 'No ' + sm[0] + ' found' + (co ? ' for ' + co[1] : '') + '. Nothing was deleted.' };
+      return pending(
+        'delete',
+        tb,
+        sql,
+        params,
+        n,
+        'Delete ' +
+          plural(n, sm[1] + ' ' + tb.slice(0, -1)) +
+          (co ? ' for **' + co[1] + '**' : ' across all companies') +
+          '.',
+      );
+    }
+    if (co) {
+      const rel = TABLES.filter((x) => x !== 'companies' && x !== 'fx_rates')
+        .map((x) => [x, dbq1('SELECT COUNT(*) FROM ' + x + ' WHERE company_id = ?', [co[0]])])
+        .filter((r) => r[1]);
+      const row = dbq(
+        'SELECT company_id,name,industry,country,erp_system,implementation_status FROM companies WHERE company_id = ?',
+        [co[0]],
+      );
+      return pending(
+        'delete',
+        'companies',
+        'DELETE FROM companies WHERE company_id = ?',
+        [co[0]],
+        1,
+        'Delete company **' + co[1] + '** (' + co[0] + ') and all of its related records.',
+        rel,
+        mdTable(row.cols, row.rows),
+      );
+    }
+    return {
+      kind: 'db',
+      text: 'I couldn’t tell which record to delete. Include an ID such as INV-10005, BILL-20010, CUS-0004 or VEN-0003, a company code like C007, or a phrase like “delete overdue invoices for Acme Manufacturing”.',
+    };
+  }
+  function updateIntent(t, low) {
+    if (!isAdmin()) return { kind: 'db-denied', text: DENY };
+    let m = t.match(/\b(INV-\d+|BILL-\d+)\b[\s\S]*?\b(paid|overdue|open|approved)\b/i);
+    if (m) {
+      const id = m[1].toUpperCase(),
+        S = cap1(m[2].toLowerCase());
+      const tb = id.indexOf('INV') === 0 ? 'invoices' : 'bills',
+        col = tb === 'invoices' ? 'invoice_id' : 'bill_id';
+      if (!dbq1('SELECT COUNT(*) FROM ' + tb + ' WHERE ' + col + ' = ?', [id]))
+        return { kind: 'db', text: 'I couldn’t find **' + id + '**. Nothing was changed.' };
+      return pending(
+        'update',
+        tb,
+        'UPDATE ' + tb + ' SET status = ? WHERE ' + col + ' = ?',
+        [S, id],
+        1,
+        'Set the status of **' + id + '** to ' + S + '.',
+      );
+    }
+    m = t.match(/credit limit (?:of|for) (CUS-\d+) to \$?([\d,]+)/i);
+    if (m) {
+      const id = m[1].toUpperCase(),
+        v = +m[2].replace(/,/g, '');
+      if (!dbq1('SELECT COUNT(*) FROM customers WHERE customer_id = ?', [id]))
+        return { kind: 'db', text: 'I couldn’t find **' + id + '**. Nothing was changed.' };
+      return pending(
+        'update',
+        'customers',
+        'UPDATE customers SET credit_limit = ? WHERE customer_id = ?',
+        [v, id],
+        1,
+        'Set the credit limit of **' + id + '** to ' + v.toLocaleString('en-US') + '.',
+      );
+    }
+    return {
+      kind: 'db',
+      text: 'I can mark invoices or bills (“mark INV-10005 as paid”) and change customer credit limits (“update credit limit of CUS-0003 to 50000”). For other changes use **/sql UPDATE …**.',
+    };
+  }
+  function readIntent(low) {
+    const co = findCompany(low);
+    const ym = low.match(/\b(20[12]\d)\b/);
+    const LY = dbq1('SELECT MAX(fiscal_year) FROM financial_statements') || 2025;
+    const year = ym ? +ym[1] : null;
+    const nm = low.match(/\btop\s+(\d+)/);
+    const n = nm ? Math.min(+nm[1], 50) : 5;
+    const ent = [
+      ['invoice', 'invoices'],
+      ['receivable', 'invoices'],
+      ['bill', 'bills'],
+      ['vendor', 'vendors'],
+      ['supplier', 'vendors'],
+      ['customer', 'customers'],
+      ['item', 'items'],
+      ['product', 'items'],
+      ['chart of account', 'chart_of_accounts'],
+      ['coa', 'chart_of_accounts'],
+      ['journal', 'journal_entries'],
+      ['payment', 'payments'],
+      ['module', 'erp_modules'],
+      ['budget', 'budgets'],
+      ['compan', 'companies'],
+    ].find((e) => new RegExp('\\b' + e[0]).test(low));
+    const metric = [
+      ['net income', 'net_income'],
+      ['profit', 'net_income'],
+      ['ebitda', 'ebitda'],
+      ['gross margin', 'gross_profit'],
+      ['revenue', 'revenue'],
+      ['sales', 'revenue'],
+      ['turnover', 'revenue'],
+      ['assets', 'total_assets'],
+      ['liabilit', 'total_liabilities'],
+      ['cash', 'cash'],
+      ['equity', 'equity'],
+    ].find((e) => low.includes(e[0]));
+    const isFin = !!metric || /financ|p&l|balance sheet|income statement|loss/.test(low);
+    const R = (text, sql, params, max) => {
+      try {
+        const r = dbq(sql, params || []);
+        return {
+          kind: 'db',
+          text: r.rows.length ? text + '\n' + mdTable(r.cols, r.rows, max || 25) : 'No matching records found.',
+          sql: fillSql(sql, params),
+        };
+      } catch (e) {
+        return { kind: 'db-error', text: 'SQL error: ' + e.message, sql };
+      }
+    };
+    const stM = low.match(/\b(overdue|open|paid|partially paid|unpaid|outstanding|pending approval)\b/);
+    const stWhere = () => {
+      if (!stM) return ['', []];
+      const s = stM[1];
+      if (s === 'unpaid' || s === 'outstanding') return [" AND x.status IN ('Open','Overdue','Partially Paid')", []];
+      return [' AND x.status = ?', [s.replace(/\b\w/g, (c) => c.toUpperCase())]];
+    };
+    if (co) {
+      const cid = co[0],
+        nm2 = co[1];
+      if (/how many|count|number of/.test(low) && ent && ent[1] !== 'companies') {
+        const [w, p] = stWhere();
+        const c = dbq1(
+          'SELECT COUNT(*) FROM ' +
+            ent[1] +
+            ' x WHERE company_id = ?' +
+            (ent[1] === 'invoices' || ent[1] === 'bills' ? w : ''),
+          [cid].concat(ent[1] === 'invoices' || ent[1] === 'bills' ? p : []),
+        );
+        return {
+          kind: 'db',
+          text: '**' + nm2 + '** has **' + c + '** ' + (stM ? stM[1] + ' ' : '') + ent[1].replace(/_/g, ' ') + '.',
+          sql: fillSql('SELECT COUNT(*) FROM ' + ent[1] + ' WHERE company_id = ?', [cid]),
+        };
+      }
+      if (ent && ent[1] === 'invoices') {
+        const [w, p] = stWhere();
+        const tot = dbq1('SELECT SUM(total) FROM invoices x WHERE company_id = ?' + w, [cid].concat(p)) || 0;
+        return R(
+          (stM ? cap1(stM[1]) + ' i' : 'I') +
+            'nvoices for **' +
+            nm2 +
+            '** total **' +
+            fmtCell(tot) +
+            '** (' +
+            dbq1('SELECT currency FROM companies WHERE company_id = ?', [cid]) +
+            '):',
+          'SELECT x.invoice_id, c.name AS customer, x.invoice_date, x.due_date, x.total, x.status FROM invoices x JOIN customers c ON c.customer_id = x.customer_id WHERE x.company_id = ?' +
+            w +
+            ' ORDER BY x.due_date DESC',
+          [cid].concat(p),
+        );
+      }
+      if (ent && ent[1] === 'bills') {
+        const [w, p] = stWhere();
+        return R(
+          (stM ? cap1(stM[1]) + ' b' : 'B') + 'ills for **' + nm2 + '**:',
+          'SELECT x.bill_id, v.name AS vendor, x.bill_date, x.due_date, x.total, x.status, x.approver FROM bills x JOIN vendors v ON v.vendor_id = x.vendor_id WHERE x.company_id = ?' +
+            w +
+            ' ORDER BY x.due_date DESC',
+          [cid].concat(p),
+        );
+      }
+      if (isFin && !ent) {
+        const yw = year ? ' AND fiscal_year = ?' : '';
+        const p = year ? [cid, year] : [cid];
+        if (metric && year) {
+          const v = dbq1(
+            'SELECT ' + metric[1] + ' FROM financial_statements WHERE company_id = ? AND fiscal_year = ?',
+            p,
+          );
+          if (v == null) return { kind: 'db', text: 'There’s no ' + year + ' financial data for **' + nm2 + '**.' };
+          const cur = dbq1('SELECT currency FROM companies WHERE company_id = ?', [cid]);
+          const r = R(
+            '**' +
+              nm2 +
+              '**’s ' +
+              metric[0] +
+              ' in FY' +
+              year +
+              ' was **' +
+              cur +
+              ' ' +
+              fmtCell(v) +
+              '**. Full statement:',
+            'SELECT fiscal_year, currency, revenue, gross_profit, ebitda, net_income, total_assets, cash FROM financial_statements WHERE company_id = ?' +
+              yw,
+            p,
+          );
+          return r;
+        }
+        return R(
+          'Financial statements for **' + nm2 + '**' + (year ? ' (FY' + year + ')' : '') + ':',
+          'SELECT fiscal_year, currency, revenue, cogs, gross_profit, operating_expenses, ebitda, net_income, total_assets, total_liabilities, equity, cash FROM financial_statements WHERE company_id = ?' +
+            yw +
+            ' ORDER BY fiscal_year',
+          p,
+        );
+      }
+      const simple = {
+        customers:
+          'SELECT customer_id, name, country, credit_limit, payment_terms, status FROM customers WHERE company_id = ?',
+        vendors: 'SELECT vendor_id, name, category, payment_terms, tax_id, status FROM vendors WHERE company_id = ?',
+        items:
+          'SELECT item_id, sku, name, item_type, unit_price, unit_cost, qty_on_hand FROM items WHERE company_id = ?',
+        chart_of_accounts:
+          'SELECT account_number, account_name, account_type, is_active FROM chart_of_accounts WHERE company_id = ? ORDER BY account_number',
+        journal_entries:
+          'SELECT je_id, je_date, account_number, memo, debit, credit FROM journal_entries WHERE company_id = ? ORDER BY je_date DESC',
+        payments:
+          'SELECT payment_id, direction, reference_id, payment_date, amount, method FROM payments WHERE company_id = ? ORDER BY payment_date DESC',
+        erp_modules:
+          'SELECT module_id, module_name, status, licenses, go_live_date FROM erp_modules WHERE company_id = ?',
+        budgets:
+          'SELECT fiscal_year, department, budget_amount, actual_amount, ROUND(actual_amount - budget_amount, 2) AS variance FROM budgets WHERE company_id = ? ORDER BY fiscal_year, department',
+      };
+      if (ent && simple[ent[1]])
+        return R(cap1(ent[1].replace(/_/g, ' ')) + ' for **' + nm2 + '**:', simple[ent[1]], [cid], 40);
+      const prof = dbq('SELECT * FROM companies WHERE company_id = ?', [cid]);
+      const fs = dbq(
+        'SELECT fiscal_year, currency, revenue, net_income, cash FROM financial_statements WHERE company_id = ? ORDER BY fiscal_year',
+        [cid],
+      );
+      const mods = dbq('SELECT module_name, status FROM erp_modules WHERE company_id = ?', [cid]);
+      return {
+        kind: 'db',
+        text:
+          '**' +
+          nm2 +
+          '** (' +
+          cid +
+          ') company profile:\n' +
+          mdTable(
+            ['field', 'value'],
+            prof.cols.map((c, i) => [c, prof.rows[0][i]]),
+            30,
+          ) +
+          '\n**Financial summary**\n' +
+          mdTable(fs.cols, fs.rows) +
+          '\n**ERP modules**: ' +
+          mods.rows.map((r) => r[0] + ' (' + r[1] + ')').join(', ') +
+          '.',
+        sql: fillSql('SELECT * FROM companies WHERE company_id = ?', [cid]),
+      };
+    }
+    const fy = year || LY;
+    if (isFin && /\btop\b|highest|largest|biggest|best|most|rank|lowest|least|worst|loss/.test(low)) {
+      const col = metric ? metric[1] : 'revenue';
+      const lossOnly = /loss|negative/.test(low) && !metric;
+      const asc = /lowest|least|worst/.test(low) || lossOnly;
+      return R(
+        'Companies ranked by ' +
+          (lossOnly ? 'net loss' : metric ? metric[0] : 'revenue') +
+          ' in FY' +
+          fy +
+          ', converted to USD with fx_rates:',
+        'SELECT c.name, f.currency, f.' +
+          (lossOnly ? 'net_income' : col) +
+          ', ROUND(f.' +
+          (lossOnly ? 'net_income' : col) +
+          ' * x.usd_rate, 0) AS usd_equivalent FROM financial_statements f JOIN companies c ON c.company_id = f.company_id JOIN fx_rates x ON x.currency = f.currency WHERE f.fiscal_year = ?' +
+          (lossOnly ? ' AND f.net_income < 0' : '') +
+          ' ORDER BY usd_equivalent ' +
+          (asc ? 'ASC' : 'DESC') +
+          ' LIMIT ' +
+          n,
+        [fy],
+      );
+    }
+    const grp = low.match(/\bby (industry|country|erp|status|legacy)/);
+    if (grp && (isFin || (ent && ent[1] === 'companies'))) {
+      const g = {
+        industry: 'c.industry',
+        country: 'c.country',
+        erp: 'c.erp_system',
+        status: 'c.implementation_status',
+        legacy: 'c.legacy_system',
+      }[grp[1]];
+      return R(
+        (metric ? cap1(metric[0]) : 'Revenue') + ' by ' + grp[1] + ' in FY' + fy + ' (USD):',
+        'SELECT ' +
+          g +
+          ' AS ' +
+          grp[1] +
+          ', COUNT(*) AS companies, ROUND(SUM(f.' +
+          (metric ? metric[1] : 'revenue') +
+          ' * x.usd_rate), 0) AS total_usd FROM financial_statements f JOIN companies c ON c.company_id = f.company_id JOIN fx_rates x ON x.currency = f.currency WHERE f.fiscal_year = ? GROUP BY ' +
+          g +
+          ' ORDER BY total_usd DESC',
+        [fy],
+      );
+    }
+    if (ent && (ent[1] === 'invoices' || ent[1] === 'bills') && stM) {
+      const [w, p] = stWhere();
+      const tb = ent[1];
+      return R(
+        cap1(stM[1]) + ' ' + tb + ' by company:',
+        'SELECT c.name, c.currency, COUNT(*) AS ' +
+          tb +
+          ', ROUND(SUM(x.total), 2) AS total FROM ' +
+          tb +
+          ' x JOIN companies c ON c.company_id = x.company_id WHERE 1 = 1' +
+          w +
+          ' GROUP BY c.company_id ORDER BY COUNT(*) DESC',
+        p,
+        40,
+      );
+    }
+    if (ent && ent[1] === 'budgets' && /over|exceed|variance/.test(low))
+      return R(
+        'Departments over budget in FY' + fy + ':',
+        'SELECT c.name, b.department, b.budget_amount, b.actual_amount, ROUND(b.actual_amount - b.budget_amount, 2) AS overrun FROM budgets b JOIN companies c ON c.company_id = b.company_id WHERE b.fiscal_year = ? AND b.actual_amount > b.budget_amount ORDER BY overrun DESC',
+        [fy],
+        30,
+      );
+    if (/go[- ]?live/.test(low))
+      return R(
+        'Go-live dates:',
+        'SELECT name, erp_system, implementation_status, go_live_date FROM companies ORDER BY go_live_date' +
+          (/upcoming|next|future/.test(low) ? '' : ''),
+        [],
+        40,
+      );
+    const filt = [];
+    const params = [];
+    const erp = [
+      ['netsuite', 'NetSuite'],
+      ['s/4hana', 'SAP S/4HANA'],
+      ['sap', 'SAP S/4HANA'],
+      ['dynamics', 'Microsoft Dynamics 365'],
+      ['oracle', 'Oracle Fusion'],
+      ['sage', 'Sage Intacct'],
+      ['odoo', 'Odoo'],
+    ].find((e) => low.includes(e[0]));
+    const leg = [
+      ['zoho', 'Zoho Books'],
+      ['quickbooks', 'QuickBooks Online'],
+      ['tally', 'Tally ERP'],
+      ['xero', 'Xero'],
+      ['business one', 'SAP Business One'],
+      ['excel', 'Excel'],
+    ].find((e) => low.includes(e[0]));
+    if (leg) {
+      filt.push('legacy_system = ?');
+      params.push(leg[1]);
+    } else if (erp) {
+      filt.push('erp_system = ?');
+      params.push(erp[1]);
+    }
+    dbq('SELECT DISTINCT country FROM companies').rows.forEach((r) => {
+      if (low.includes(r[0].toLowerCase())) {
+        filt.push('country = ?');
+        params.push(r[0]);
+      }
+    });
+    if (/\busa?\b|america/.test(low) && !params.includes('United States')) {
+      filt.push('country = ?');
+      params.push('United States');
+    }
+    dbq('SELECT DISTINCT industry FROM companies').rows.forEach((r) => {
+      if (low.includes(r[0].toLowerCase())) {
+        filt.push('industry = ?');
+        params.push(r[0]);
+      }
+    });
+    const st = ['in progress', 'hypercare', 'planning', 'uat', 'live'].find((s) =>
+      new RegExp('\\b' + s + '\\b').test(low),
+    );
+    if (st && ((ent && ent[1] === 'companies') || /project|implementation/.test(low))) {
+      filt.push('implementation_status = ?');
+      params.push(st === 'uat' ? 'UAT' : st.replace(/\b\w/g, (c) => c.toUpperCase()));
+    }
+    if (filt.length || (ent && ent[1] === 'companies')) {
+      const where = filt.length ? ' WHERE ' + filt.join(' AND ') : '';
+      if (/how many|count|number of/.test(low)) {
+        const c = dbq1('SELECT COUNT(*) FROM companies' + where, params);
+        return {
+          kind: 'db',
+          text:
+            '**' +
+            c +
+            '** ' +
+            (c === 1 ? 'company matches' : 'companies match') +
+            (filt.length ? ' (' + params.join(', ') + ')' : '') +
+            '.',
+          sql: fillSql('SELECT COUNT(*) FROM companies' + where, params),
+        };
+      }
+      return R(
+        (filt.length ? 'Companies matching ' + params.join(', ') : 'All companies') + ':',
+        'SELECT company_id, name, industry, country, erp_system, legacy_system, implementation_status, go_live_date FROM companies' +
+          where +
+          ' ORDER BY company_id',
+        params,
+        40,
+      );
+    }
+    if (ent && /how many|count|number of/.test(low)) {
+      const c = dbq1('SELECT COUNT(*) FROM ' + ent[1]);
+      return {
+        kind: 'db',
+        text: 'There are **' + c + '** ' + ent[1].replace(/_/g, ' ') + ' in the database.',
+        sql: 'SELECT COUNT(*) FROM ' + ent[1],
+      };
+    }
+    if (ent && /\b(list|show|all|which|recent|latest)\b/.test(low) && ent[1] !== 'companies')
+      return R(
+        'Latest ' + ent[1].replace(/_/g, ' ') + ' across companies:',
+        'SELECT x.*, c.name AS company FROM ' + ent[1] + ' x JOIN companies c ON c.company_id = x.company_id LIMIT 25',
+        [],
+      );
+    return null;
+  }
+  function dbAnswer(text) {
+    if (!DB)
+      return { kind: 'db-error', text: 'The company database couldn’t be loaded' + (dbError ? ': ' + dbError : '.') };
+    const t = text.trim(),
+      low = t.toLowerCase();
+    let m;
+    if ((m = t.match(/^\/sql\s+([\s\S]+)/i))) return sqlCommand(m[1]);
+    if (/^\/sql\s*$/i.test(t))
+      return {
+        kind: 'db',
+        text: 'Add a query after **/sql**, for example **/sql SELECT name, erp_system FROM companies LIMIT 5**.',
+      };
+    if (/^\/tables\b/i.test(t)) return tablesAnswer();
+    if ((m = t.match(/^\/schema\s*(\w*)/i))) return schemaAnswer(m[1]);
+    if (/^(select|with)\s/i.test(t)) return sqlCommand(t);
+    if (/^(drop|truncate|alter|create)\b/.test(low))
+      return {
+        kind: 'db-denied',
+        text:
+          'Changing the database structure isn’t allowed from chat.' +
+          (isAdmin()
+            ? ' You can delete or update rows, for example “delete invoice INV-10005”.'
+            : ' Your role has read-only access.'),
+      };
+    if (/^(delete|remove|erase|purge)\b/.test(low)) return deleteIntent(t, low);
+    if (/^(mark|update|change|set)\b/.test(low)) return updateIntent(t, low);
+    try {
+      return readIntent(low);
+    } catch (e) {
+      return { kind: 'db-error', text: 'Database error: ' + e.message };
+    }
+  }
+  function schemaText() {
+    return TABLES.map(
+      (t) =>
+        t +
+        '(' +
+        dbq('PRAGMA table_info(' + t + ')')
+          .rows.map((r) => r[1] + ' ' + r[2])
+          .join(', ') +
+        ')',
+    ).join('\n');
+  }
+  function applyRes(msg, res) {
+    msg.kind = res.kind;
+    msg.excerpts = res.excerpts || [];
+    msg.grounding = res.grounding || null;
+    msg.followups = res.followups || [];
+    msg.sql = res.sql || null;
+    msg.pending = res.pending || null;
+    msg.preview = res.preview || null;
+  }
+  async function liveDb(chat, msg, text) {
+    const ctl = new AbortController();
+    if (ui.gen) ui.gen.ctl = ctl;
+    try {
+      const r = await caps.sample.json(
+        'Translate the question into ONE SQLite query for this ERP database.\nSchema:\n' +
+          schemaText() +
+          '\nNotes: amounts are in each company’s currency; multiply by fx_rates.usd_rate (join on currency) when comparing companies. Use SELECT with LIMIT 50 unless the user explicitly asks to delete, update or insert data. Return JSON {"sql": string or null, "note": one short sentence describing the result}. Return {"sql": null} if the question is not about this data.\nQuestion: ' +
+          text,
+        { modelTier: liveTier(), cache: false, signal: ctl.signal },
+      );
+      if (msg.status === 'stopped') return;
+      if (r && r.sql) {
+        state.usage.liveCalls++;
+        const res = sqlCommand(r.sql);
+        if (r.note && res.kind === 'db') res.text = r.note + '\n' + res.text;
+        applyRes(msg, res);
+        streamLocal(chat, msg, res.text);
+        return;
+      }
+      runLive(chat, msg, text);
+      return;
+    } catch (err) {
+      if (msg.status === 'stopped') return;
+      if (err && err.code === 'not_granted') {
+        caps.sample = null;
+        ui.model = 'local';
+      }
+    }
+    if (!ui.gen || ui.gen.msgId !== msg.id) return;
+    msg.model = 'local';
+    const ans = localAnswer(chat, text);
+    applyRes(msg, ans);
+    msg.followups = ans.followups || [];
+    streamLocal(chat, msg, ans.text);
+  }
+  function respond(chat, text) {
+    const chatMode = !chat.agentId;
+    const kbCmd = /^\/(summarize|map|health|checklist|docs|help|clear)\b/i.test(text);
+    let res = null;
+    if (chatMode && !kbCmd) res = dbAnswer(text);
+    else if (
+      !chatMode &&
+      (/^\/(sql|tables|schema)\b/i.test(text) ||
+        /^(delete|remove|drop|truncate|update|mark)\b/i.test(text.trim()) ||
+        /^select\s/i.test(text.trim()))
+    )
+      res = {
+        kind: 'db-blocked',
+        text:
+          'The company database is only available in normal **Chat** mode. Start a new chat, choose **Chat** instead of **Agent**, and ask there. Agent chats answer only from ' +
+          ((getAgent(chat.agentId) || {}).name || 'this agent') +
+          '’s documents.',
+      };
+    const live = ui.model === 'live' && liveAllowed() && !text.startsWith('/') && !res;
+    const msg = {
+      id: uid('m'),
+      role: 'assistant',
+      text: '',
+      status: 'thinking',
+      model: live ? 'live' : 'local',
+      ts: now(),
+      excerpts: [],
+      feedback: null,
+    };
+    chat.messages.push(msg);
+    chat.updatedAt = now();
+    state.usage.questions++;
+    ui.gen = { chatId: chat.id, msgId: msg.id, timer: null, ctl: null };
+    save();
+    render();
+    if (res) {
+      applyRes(msg, res);
+      ui.gen.timer = setTimeout(() => streamLocal(chat, msg, res.text), 450);
+      return;
+    }
+    if (live) {
+      if (chatMode) liveDb(chat, msg, text);
+      else runLive(chat, msg, text);
+      return;
+    }
+    const ans = text.startsWith('/') ? runCommand(chat, text) : localAnswer(chat, text);
+    applyRes(msg, ans);
+    msg.followups = ans.followups || (ans.kind === 'tool' ? [] : buildFollowups(chat, getAgent(chat.agentId), null));
+    ui.gen.timer = setTimeout(() => streamLocal(chat, msg, ans.text), 450);
+  }
+  function writeCard(m) {
+    const p = m.pending;
+    if (!p) return '';
+    return (
+      '<div class="write-card" data-testid="write-confirm" data-state="' +
+      p.status +
+      '"><div class="wc-head">' +
+      icon('shield', 'sm') +
+      '<b>' +
+      (p.verb === 'delete' ? 'Confirm deletion' : 'Confirm change') +
+      '</b><span class="pill role-admin">Admin</span></div>' +
+      '<pre class="sql" data-testid="write-sql">' +
+      esc(fillSql(p.sql, p.params)) +
+      '</pre>' +
+      (m.preview ? '<div class="md">' + md(m.preview) + '</div>' : '') +
+      (p.related && p.related.length
+        ? '<p class="card-sub" data-testid="write-related">Related rows that will also be removed: ' +
+          p.related.map((r) => r[0] + ' (' + r[1] + ')').join(', ') +
+          '</p>'
+        : '') +
+      (p.status === 'pending' && isAdmin()
+        ? '<div class="row-end"><button class="btn" data-action="cancel-write" data-id="' +
+          m.id +
+          '" data-testid="btn-cancel-write">Cancel</button><button class="btn danger" data-action="confirm-write" data-id="' +
+          m.id +
+          '" data-testid="btn-confirm-write">' +
+          (p.verb === 'delete' ? 'Delete ' + plural(p.count, 'row') : 'Apply change') +
+          '</button></div>'
+        : '') +
+      (p.status === 'done'
+        ? '<p class="note" data-testid="write-done">' +
+          icon('check', 'sm') +
+          (p.verb === 'delete' ? 'Deleted ' : 'Updated ') +
+          plural(p.changed, 'row') +
+          ' in ' +
+          p.table +
+          (p.related && p.related.length && p.verb === 'delete' ? ', plus related rows' : '') +
+          '.</p>'
+        : '') +
+      (p.status === 'saving' ? '<p class="note" data-testid="write-saving">Saving to the database…</p>' : '') +
+      (p.status === 'cancelled'
+        ? '<p class="note" data-testid="write-cancelled">Cancelled. No data was changed.</p>'
+        : '') +
+      (p.status === 'error' ? '<p class="note err" data-testid="write-error">' + esc(p.error) + '</p>' : '') +
+      '</div>'
+    );
+  }
+  function msgHtml(chat, m, i) {
+    const isLast = i === chat.messages.length - 1;
+    const busy = !!ui.gen;
+    if (m.role === 'user') {
+      if (ui.editing === m.id)
+        return (
+          '<div class="msg user editing" data-testid="message-user" data-message-id="' +
+          m.id +
+          '"><form class="edit-box" data-form="edit-msg" data-id="' +
+          m.id +
+          '" novalidate><label for="edit-input" class="visually-hidden">Edit message</label><textarea id="edit-input" name="text" maxlength="' +
+          MAX_MSG +
+          '" data-testid="input-edit-message">' +
+          esc(m.text) +
+          '</textarea><div class="err" data-testid="error-edit-message"></div><div class="row-end"><button type="button" class="btn sm" data-action="cancel-edit" data-testid="btn-cancel-edit">Cancel</button><button type="submit" class="btn primary sm" data-testid="btn-save-edit">Save and resend</button></div></form></div>'
+        );
+      return (
+        '<div class="msg user" data-testid="message-user" data-message-id="' +
+        m.id +
+        '"><div class="bubble" data-testid="user-text">' +
+        esc(m.text) +
+        '</div><div class="msg-actions hover-only"><button class="iconbtn sm" data-action="copy-msg" data-id="' +
+        m.id +
+        '" data-testid="btn-copy-user" aria-label="Copy message">' +
+        icon('copy') +
+        '</button>' +
+        (busy
+          ? ''
+          : '<button class="iconbtn sm" data-action="edit-msg" data-id="' +
+            m.id +
+            '" data-testid="btn-edit-message" aria-label="Edit message">' +
+            icon('edit') +
+            '</button>') +
+        '</div></div>'
+      );
+    }
+    const agent = getAgent(chat.agentId);
+    const showCite = state.settings.showCitations && (!agent || agent.citations !== false);
+    const st = m.status || 'done';
+    const isDb = /^db/.test(m.kind || '');
+    let h =
+      '<div class="msg bot" data-testid="message-assistant" data-message-id="' +
+      m.id +
+      '" data-status="' +
+      st +
+      '" data-answer-kind="' +
+      esc(m.kind || '') +
+      '"><div class="bot-mark">' +
+      (agent ? avatar(agent, 'sm') : logoSvg()) +
+      '</div><div class="msg-body"><div class="msg-meta"><span data-testid="message-author">' +
+      esc(agent ? agent.name : 'Copilot Chat') +
+      '</span><span class="model-tag' +
+      (m.model === 'live' ? ' live' : '') +
+      '" data-testid="message-model">' +
+      (m.model === 'live' ? 'LIVE' : 'LOCAL') +
+      '</span>' +
+      (isDb ? '<span class="model-tag db" data-testid="message-source-db">DATABASE</span>' : '') +
+      '</div>';
+    if (st === 'thinking')
+      h +=
+        '<div class="thinking" data-testid="thinking-indicator">' +
+        (m.model === 'live'
+          ? 'Thinking with Nova Live…'
+          : chat.agentId
+            ? 'Searching the knowledge base…'
+            : 'Querying the company database…') +
+        '</div>';
+    if (m.text || st === 'streaming')
+      h +=
+        '<div class="md" data-testid="answer-text">' +
+        md(m.text) +
+        (st === 'streaming' ? '<span class="caret" aria-hidden="true"></span>' : '') +
+        '</div>';
+    if (st === 'done' && m.pending) h += writeCard(m);
+    if (st === 'done' && m.sql && !m.pending)
+      h +=
+        '<details class="sqlbox" data-testid="sql-details"><summary>View SQL</summary><pre class="sql" data-testid="answer-sql">' +
+        esc(m.sql) +
+        '</pre></details>';
+    if (st === 'done' && showCite && m.excerpts && m.excerpts.length)
+      h +=
+        '<div class="excerpts" data-testid="answer-excerpts">' +
+        m.excerpts
+          .map(
+            (x) =>
+              '<button class="excerpt" data-action="open-source" data-id="' +
+              x.docId +
+              '" data-value="' +
+              x.ci +
+              '" data-testid="answer-excerpt"><span class="ex-text">' +
+              esc(clip(x.text, 320)) +
+              '</span><span class="ex-src" data-testid="excerpt-source">' +
+              icon('file', 'sm') +
+              esc(x.doc) +
+              (x.client ? ' · ' + esc(x.client) : '') +
+              '</span></button>',
+          )
+          .join('') +
+        '</div>';
+    if (st === 'done' && m.grounding && state.settings.showGrounding)
+      h +=
+        '<div class="grounding" data-testid="grounding-meter" data-level="' +
+        m.grounding.level +
+        '"><span class="gbar"><i style="width:' +
+        m.grounding.pct +
+        '%"></i></span><span>Grounding: <strong data-testid="grounding-level">' +
+        m.grounding.level +
+        '</strong> · ' +
+        plural(m.grounding.passages, 'passage') +
+        ' from ' +
+        plural(m.grounding.docs, 'document') +
+        '</span></div>';
+    if (st === 'stopped')
+      h += '<div class="note" data-testid="stopped-note">' + icon('stop', 'sm') + 'Response stopped</div>';
+    if (st === 'error')
+      h +=
+        '<div class="note err" data-testid="error-note">' +
+        icon('info', 'sm') +
+        '<span>' +
+        esc(m.error || 'Something went wrong.') +
+        '</span><button class="btn sm" data-action="retry" data-id="' +
+        m.id +
+        '" data-testid="btn-retry">Retry</button></div>';
+    if (st === 'done' || st === 'stopped') {
+      h +=
+        '<div class="msg-actions" data-testid="message-actions"><button class="iconbtn sm" data-action="copy-msg" data-id="' +
+        m.id +
+        '" data-testid="btn-copy" aria-label="Copy answer" title="Copy">' +
+        icon('copy') +
+        '</button>' +
+        (isLast && !busy && !m.pending
+          ? '<button class="iconbtn sm" data-action="regenerate" data-id="' +
+            m.id +
+            '" data-testid="btn-regenerate" aria-label="Regenerate answer" title="Regenerate">' +
+            icon('refresh') +
+            '</button>'
+          : '') +
+        (caps.tts && m.text
+          ? '<button class="iconbtn sm" data-action="speak" data-id="' +
+            m.id +
+            '" data-testid="btn-read-aloud" aria-pressed="' +
+            (ui.speaking === m.id) +
+            '" aria-label="' +
+            (ui.speaking === m.id ? 'Stop reading' : 'Read aloud') +
+            '">' +
+            icon(ui.speaking === m.id ? 'stop' : 'speaker') +
+            '</button>'
+          : '') +
+        '<button class="iconbtn sm" data-action="feedback-up" data-id="' +
+        m.id +
+        '" aria-pressed="' +
+        (m.feedback === 'up') +
+        '" data-testid="btn-thumbs-up" aria-label="Helpful">' +
+        icon('thumb') +
+        '</button><button class="iconbtn sm" data-action="feedback-down" data-id="' +
+        m.id +
+        '" aria-pressed="' +
+        (m.feedback === 'down') +
+        '" data-testid="btn-thumbs-down" aria-label="Not helpful">' +
+        icon('thumb', 'flip') +
+        '</button>' +
+        (m.feedback === 'down' && m.feedbackReason
+          ? '<span class="fb-note" data-testid="feedback-reason">' + esc(m.feedbackReason) + '</span>'
+          : '') +
+        '</div>';
+      if (isLast && st === 'done' && m.followups && m.followups.length && (!agent || agent.followups !== false))
+        h +=
+          '<div class="followups" data-testid="followups">' +
+          m.followups
+            .map(
+              (f) =>
+                '<button class="chip" data-action="send-text" data-value="' +
+                esc(f.text) +
+                '" data-testid="followup-chip">' +
+                esc(f.label) +
+                '</button>',
+            )
+            .join('') +
+          '</div>';
+    }
+    return h + '</div></div>';
+  }
+  function deleteAgent(id) {
+    const a = getAgent(id);
+    if (!a) return;
+    if (!canDeleteAgent(a)) {
+      toast('Only an admin or the agent’s owner can delete it.', 'error');
+      return;
+    }
+    const dc = agentDocs(id).length,
+      cc = state.chats.filter((c) => c.agentId === id).length;
+    confirmBox(
+      'Delete agent?',
+      '“' +
+        a.name +
+        '” and its ' +
+        plural(dc, 'document') +
+        ', ' +
+        plural(cc, 'chat') +
+        ' and schedules will be deleted. This can’t be undone.',
+      'Delete agent',
+      true,
+      () => {
+        if (ui.gen) {
+          const gc = getChat(ui.gen.chatId);
+          if (gc && gc.agentId === id) stopGen();
+        }
+        state.agents = state.agents.filter((x) => x.id !== id);
+        state.docs = state.docs.filter((d) => d.agentId !== id);
+        state.chats = state.chats.filter((c) => c.agentId !== id);
+        state.schedules = state.schedules.filter((s) => s.agentId !== id);
+        audit('agent_deleted', a.name);
+        resetUiRefs();
+        save();
+        const h = location.hash.slice(1);
+        if (h.indexOf('agent-' + id) === 0 || (route.name === 'chat' && !getChat(route.id)))
+          go(isAdmin() && h.indexOf('admin') === 0 ? h : 'agents');
+        else render();
+        toast('Agent deleted');
+      },
+    );
+  }
+
+  /* =================== Routing and rendering =================== */
+  function parseRoute() {
+    const h = decodeURIComponent(location.hash.slice(1));
+    if (!session || !me()) {
+      if (h !== 'login') history.replaceState(null, '', '#login');
+      return { name: 'login' };
+    }
+    if (h === '' || h === 'login') {
+      const d = isAdmin() ? 'admin' : 'new';
+      history.replaceState(null, '', '#' + d);
+      return d === 'admin' ? { name: 'admin', tab: 'dashboard' } : { name: 'new' };
+    }
+    if (h === 'new') return { name: 'new' };
+    let m;
+    if ((m = h.match(/^admin(?:-(users|agents|database|audit|settings))?$/)))
+      return isAdmin() ? { name: 'admin', tab: m[1] || 'dashboard' } : { name: 'denied' };
+    if ((m = h.match(/^chat-([a-z0-9]+)$/))) {
+      const c = getChat(m[1]);
+      if (c && c.ownerId !== session.userId) return { name: 'denied' };
+      return { name: 'chat', id: m[1] };
+    }
+    if (h === 'agents') return { name: 'agents' };
+    if (h === 'create-agent') return canCreateAgent() ? { name: 'builder' } : { name: 'denied' };
+    if ((m = h.match(/^agent-([a-z0-9]+)(?:-(knowledge|config|analytics))?$/)))
+      return { name: 'agent', id: m[1], tab: m[2] || 'overview' };
+    if (h === 'knowledge') return { name: 'knowledge' };
+    if ((m = h.match(/^tools(?:-(health|checklist|summarize))?$/))) return { name: 'tools', tab: m[1] || 'mapper' };
+    if (h === 'prompts' || h === 'scheduled' || h === 'customize') return { name: h };
+    return { name: 'notfound' };
+  }
+  function mainHtml() {
+    const r = route;
+    switch (r.name) {
+      case 'new':
+        return viewHome();
+      case 'chat':
+        return viewChat(r.id);
+      case 'agents':
+        return viewAgents();
+      case 'builder':
+        return viewBuilder();
+      case 'agent':
+        return viewAgent(r);
+      case 'knowledge':
+        return viewKnowledge();
+      case 'tools':
+        return viewTools(r.tab);
+      case 'prompts':
+        return viewPrompts();
+      case 'scheduled':
+        return viewScheduled();
+      case 'customize':
+        return viewCustomize();
+      case 'denied':
+        return (
+          topbar('') +
+          '<div class="page"><div class="page-inner"><div class="empty" data-testid="page-access-denied"><h2 data-testid="page-title">You don’t have access to this page</h2><p>Your role (' +
+          (isAdmin() ? 'Admin' : 'User') +
+          ') can’t open it. Ask an admin if you need access.</p><a class="btn primary" href="#new" data-testid="btn-go-home">Go to chat</a></div></div></div>'
+        );
+      default:
+        return viewNotFound('Page not found', 'The link may be broken or the item was deleted.');
+    }
+  }
+  function render() {
+    applySettings();
+    const ae = document.activeElement;
+    const focusId = ae && ae.id && ae.matches('input,textarea,select') ? ae.id : null;
+    const selS = focusId && ae.selectionStart != null ? ae.selectionStart : null;
+    const threadEl = $('#thread');
+    const keepScroll = threadEl && !ui.stick ? threadEl.scrollTop : null;
+    const pg = document.querySelector('.page,.home,.adm-main');
+    const pgScroll = pg ? pg.scrollTop : 0;
+    const same = ui.lastHash === location.hash;
+    if (!dbReady) {
+      appEl.className = 'login-mode';
+      appEl.innerHTML =
+        '<div class="boot" data-testid="app-loading">' +
+        logoSvg('logo-draw') +
+        '<p>Loading the company database…</p></div>';
+      return;
+    }
+    route = parseRoute();
+    if (!session || !me()) {
+      appEl.className = 'login-mode';
+      appEl.innerHTML = viewLogin();
+      document.title = 'Sign in · ERP Consultant Copilot';
+    } else if (route.name === 'admin') {
+      appEl.className = 'admin-mode';
+      appEl.innerHTML = viewAdmin(route);
+      document.title = 'Admin · ERP Consultant Copilot';
+    } else {
+      appEl.className = (state.settings.sidebarCollapsed ? 'collapsed ' : '') + (ui.sideOpen ? 'side-open' : '');
+      appEl.innerHTML =
+        sidebarHtml() +
+        '<div class="scrim" data-action="close-side"></div><main class="main" id="main" data-testid="main">' +
+        mainHtml() +
+        '</main>';
+      document.title = pageTitle() + ' · ERP Consultant Copilot';
+      const t = $('#thread');
+      if (t) {
+        if (keepScroll != null) t.scrollTop = keepScroll;
+        else t.scrollTop = t.scrollHeight;
+      }
+      const ta = $('#composer-input');
+      if (ta) autosize(ta);
+    }
+    if (same) {
+      const np = document.querySelector('.page,.home,.adm-main');
+      if (np) np.scrollTop = pgScroll;
+    }
+    ui.lastHash = location.hash;
+    renderOverlays();
+    restoreFocus(focusId, selS);
+  }
+  function renderModal() {
+    const root = $('#modal-root');
+    if (ui.palette) {
+      root.innerHTML =
+        '<div class="overlay top" data-overlay="1"><div class="modal palette" role="dialog" aria-modal="true" aria-label="Search" data-testid="command-palette"><input id="palette-input" placeholder="Search chats, agents, documents and commands" value="' +
+        esc(ui.palette.q) +
+        '" data-testid="palette-input" autocomplete="off" aria-label="Search"><div class="pal-list" id="pal-list" role="listbox" data-testid="palette-results">' +
+        paletteList() +
+        '</div><div class="pal-foot"><span><span class="kbd">↑</span> <span class="kbd">↓</span> move</span><span><span class="kbd">Enter</span> open</span><span><span class="kbd">Esc</span> close</span></div></div></div>';
+      const inp = $('#palette-input');
+      if (document.activeElement !== inp) {
+        inp.focus();
+        inp.setSelectionRange(inp.value.length, inp.value.length);
+      }
+      return;
+    }
+    const m = ui.modal;
+    if (!m) {
+      root.innerHTML = '';
+      return;
+    }
+    root.innerHTML =
+      '<div class="overlay" data-overlay="1"><div class="modal' +
+      (m.type === 'doc' ? ' wide' : '') +
+      '" role="dialog" aria-modal="true" aria-labelledby="modal-title" data-testid="modal-' +
+      m.type +
+      '">' +
+      (m.type.indexOf('x-') === 0 ? modalX(m) : modalHtml(m)) +
+      '</div></div>';
+    const f =
+      root.querySelector('.inp.invalid') ||
+      root.querySelector('input:not([type=radio]):not([type=checkbox]),textarea') ||
+      root.querySelector('.modal-foot .btn.primary,.modal-foot .btn.danger');
+    if (f && !m.noFocus) f.focus();
+    if (m.type === 'doc' && m.hl != null) {
+      const p = document.getElementById('passage-' + m.hl);
+      if (p) p.scrollIntoView({ block: 'center' });
+    }
+  }
+
+  /* =================== Sign in =================== */
+  function authArt() {
+    const cards = [
+      [40, 40, 150, 190, -4, '#e9e4d8'],
+      [210, 30, 130, 150, 3, '#f3efe6'],
+      [360, 50, 190, 120, -2, '#e4e9e4'],
+      [30, 260, 120, 140, 5, '#f2d6d6'],
+      [170, 210, 170, 210, -3, '#eef0f3'],
+      [360, 200, 200, 170, 2, '#f6f2e2'],
+      [60, 430, 170, 150, -5, '#f5e6a8'],
+      [250, 450, 150, 190, 4, '#e9e4d8'],
+      [420, 400, 150, 200, -2, '#eef0f3'],
+      [30, 610, 200, 130, 2, '#e4e9e4'],
+      [300, 660, 180, 110, -3, '#f3efe6'],
+    ];
+    let s =
+      '<svg viewBox="0 0 600 780" preserveAspectRatio="xMidYMid slice" width="100%" height="100%"><defs><linearGradient id="artbg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#16232a"/><stop offset="1" stop-color="#261d38"/></linearGradient><radialGradient id="glow" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#3ee6c4" stop-opacity=".55"/><stop offset="1" stop-color="#3ee6c4" stop-opacity="0"/></radialGradient></defs><rect width="600" height="780" fill="url(#artbg)"/>';
+    cards.forEach((c, i) => {
+      s +=
+        '<g transform="translate(' +
+        c[0] +
+        ' ' +
+        c[1] +
+        ') rotate(' +
+        c[4] +
+        ')" opacity=".9"><rect width="' +
+        c[2] +
+        '" height="' +
+        c[3] +
+        '" rx="4" fill="' +
+        c[5] +
+        '"/>';
+      for (let y = 16; y < c[3] - 12; y += 12)
+        s +=
+          '<rect x="12" y="' +
+          y +
+          '" width="' +
+          (c[2] - 24) * (0.45 + ((i * 7 + y) % 5) / 10) +
+          '" height="3" rx="1.5" fill="#8a8f98" opacity=".5"/>';
+      if (i % 3 === 1)
+        s +=
+          '<polyline points="14,' +
+          (c[3] - 20) +
+          ' ' +
+          c[2] * 0.3 +
+          ',' +
+          (c[3] - 45) +
+          ' ' +
+          c[2] * 0.5 +
+          ',' +
+          (c[3] - 35) +
+          ' ' +
+          c[2] * 0.75 +
+          ',' +
+          (c[3] - 70) +
+          ' ' +
+          (c[2] - 14) +
+          ',' +
+          (c[3] - 60) +
+          '" fill="none" stroke="#0a947d" stroke-width="3"/>';
+      if (i % 4 === 2)
+        s +=
+          '<rect x="12" y="' + (c[3] - 30) + '" width="' + (c[2] - 24) + '" height="14" fill="#3ee6c4" opacity=".35"/>';
+      s += '</g>';
+    });
+    s +=
+      '<circle cx="300" cy="390" r="190" fill="url(#glow)"/><g transform="translate(240 330) scale(3)"><path d="M20 3l14.7 8.5v17L20 37 5.3 28.5v-17z" fill="#0c0e11" stroke="#3ee6c4" stroke-width="2"/><path d="M20 10.5v5M28.2 24.8l-4.3-2.5M11.8 24.8l4.3-2.5" stroke="#8b7cff" stroke-width="2" stroke-linecap="round"/><circle cx="20" cy="20" r="4.6" fill="#3ee6c4"/></g>';
+    [
+      ['GL 10100 reconciled', 70, 170],
+      ['INV-10005 · Overdue', 360, 300],
+      ['FX USD/INR 0.012', 90, 560],
+      ['30 companies synced', 350, 620],
+    ].forEach((t, i) => {
+      s +=
+        '<g class="float f' +
+        i +
+        '"><rect x="' +
+        t[1] +
+        '" y="' +
+        t[2] +
+        '" width="' +
+        (t[0].length * 8.2 + 28) +
+        '" height="34" rx="17" fill="#0c0e11" opacity=".82"/><circle cx="' +
+        (t[1] + 16) +
+        '" cy="' +
+        (t[2] + 17) +
+        '" r="4" fill="#3ee6c4"/><text x="' +
+        (t[1] + 28) +
+        '" y="' +
+        (t[2] + 22) +
+        '" fill="#ebeef2" font-family="IBM Plex Sans, sans-serif" font-size="14">' +
+        t[0] +
+        '</text></g>';
+    });
+    return s + '</svg>';
+  }
+  function viewLogin() {
+    const L = ui.login;
+    const step = L.step || 'email';
+    const locked = L.lockUntil > now();
+    const e = L.errors || {};
+    const banners = locked
+      ? '<div class="banner" role="alert" data-testid="login-lockout">Too many failed attempts. Try again in ' +
+        Math.ceil((L.lockUntil - now()) / 1000) +
+        ' seconds.</div>'
+      : L.banner
+        ? '<div class="banner" role="alert" data-testid="login-error-banner">' + esc(L.banner) + '</div>'
+        : '';
+    const body =
+      step === 'email'
+        ? '<button type="button" class="sso-btn" data-action="sso" data-value="google" data-testid="btn-google">' +
+          icon('globe') +
+          'Continue with Google</button><button type="button" class="sso-btn" data-action="sso" data-value="apple" data-testid="btn-apple">' +
+          icon('user') +
+          'Continue with Apple</button><div class="or" aria-hidden="true">OR</div>' +
+          '<form data-form="auth-email" novalidate data-testid="login-form"><label for="login-email" class="visually-hidden">Email</label><input class="auth-inp' +
+          (e.email ? ' invalid' : '') +
+          '" id="login-email" name="email" type="email" autocomplete="username" placeholder="Enter your email" value="' +
+          esc(L.email || '') +
+          '" aria-invalid="' +
+          !!e.email +
+          '" aria-describedby="err-email" data-testid="input-email"><div class="err" id="err-email" data-testid="error-email">' +
+          esc(e.email || '') +
+          '</div><button class="auth-primary" data-testid="btn-continue-email">Continue with email</button></form>'
+        : '<form data-form="auth-pw" novalidate data-testid="password-form"><div class="auth-who" data-testid="login-who"><span class="uavatar">' +
+          esc(initials((userByEmail(L.email) || {}).name || L.email)) +
+          '</span><span><b>' +
+          esc((userByEmail(L.email) || {}).name || '') +
+          '</b><small>' +
+          esc(L.email) +
+          '</small></span><button type="button" class="link-btn" data-action="change-email" data-testid="btn-change-email">Change</button></div>' +
+          '<label for="login-password" class="visually-hidden">Password</label><div class="pw-wrap"><input class="auth-inp' +
+          (e.password ? ' invalid' : '') +
+          '" id="login-password" name="password" type="' +
+          (L.showPw ? 'text' : 'password') +
+          '" autocomplete="current-password" placeholder="Password" aria-invalid="' +
+          !!e.password +
+          '" aria-describedby="err-password" data-testid="input-password"><button type="button" data-action="toggle-password" data-testid="btn-toggle-password" aria-label="' +
+          (L.showPw ? 'Hide password' : 'Show password') +
+          '">' +
+          (L.showPw ? 'Hide' : 'Show') +
+          '</button></div>' +
+          '<div class="err" id="err-password" data-testid="error-password">' +
+          esc(e.password || '') +
+          '</div><div class="banner warn" id="caps-warn" data-testid="caps-lock-warning" ' +
+          (L.capsOn ? '' : 'hidden') +
+          '>Caps Lock is on</div>' +
+          '<div class="login-row"><label class="check"><input type="checkbox" name="remember" ' +
+          (L.remember !== false ? 'checked' : '') +
+          ' data-testid="checkbox-remember"> Keep me signed in</label><button type="button" class="link-btn" data-action="forgot" data-testid="link-forgot-password">Forgot password?</button></div>' +
+          '<button class="auth-primary" data-testid="btn-login" ' +
+          (L.loading || locked ? 'disabled' : '') +
+          '>' +
+          (L.loading ? 'Signing in…' : 'Sign in') +
+          '</button></form>';
+    return (
+      '<div class="auth" data-testid="page-login"><header class="auth-top"><span class="brand-mini auth-brand">' +
+      logoSvg() +
+      'ERP Consultant Copilot</span></header><div class="auth-grid"><section class="auth-left">' +
+      '<h1 class="auth-h" data-testid="page-title">Ask what your ledgers know</h1><p class="auth-sub">Your migration copilot for client ERP data</p><div class="auth-card" data-testid="auth-card">' +
+      banners +
+      body +
+      '</div>' +
+      '<button class="auth-ghost" data-action="demo-accounts" data-testid="btn-demo-accounts">' +
+      icon('info', 'sm') +
+      (L.showDemo ? 'Hide demo accounts' : 'Show demo accounts') +
+      '</button>' +
+      (L.showDemo
+        ? '<div class="demo-acc" data-testid="demo-accounts"><table class="tbl"><thead><tr><th>Role</th><th>Sign in with</th><th>Account</th></tr></thead><tbody><tr><td><span class="pill role-admin">Admin</span></td><td>Email</td><td><code>admin@demo.com</code> / <code>Admin@123</code></td></tr><tr><td><span class="pill">User</span></td><td>Email</td><td><code>consultant@demo.com</code> / <code>Test@123</code></td></tr><tr><td><span class="pill">User</span></td><td>Google</td><td><code>priya.sharma@gmail.com</code></td></tr><tr><td><span class="pill">User</span></td><td>Apple</td><td><code>rahul.iyer@icloud.com</code></td></tr><tr><td><span class="pill">Suspended</span></td><td>Email</td><td><code>suspended@demo.com</code> / <code>Test@123</code></td></tr></tbody></table></div>'
+        : '') +
+      '</section><section class="auth-art" aria-hidden="true">' +
+      authArt() +
+      '</section></div></div>'
+    );
+  }
+  function doLogin(u, via) {
+    if (u.status !== 'active') {
+      ui.login.banner = 'This account is suspended. Contact your administrator.';
+      audit('login_blocked', u.email + ' via ' + via, u);
+      save();
+      render();
+      return false;
+    }
+    session = { userId: u.id, email: u.email, remember: ui.login.remember !== false, provider: via, at: now() };
+    saveSession();
+    u.lastLogin = now();
+    state.settings.displayName = u.name;
+    if (!isAdmin() && !state.policy.allowLive) ui.model = 'local';
+    ui.mode = 'ask';
+    ui.chatFilter = 'all';
+    ui.login = {
+      email: '',
+      remember: true,
+      errors: {},
+      banner: '',
+      loading: false,
+      showPw: false,
+      attempts: 0,
+      lockUntil: 0,
+      capsOn: false,
+      step: 'email',
+    };
+    audit('login', 'Signed in with ' + cap1(via));
+    save();
+    go(u.role === 'admin' ? 'admin' : 'new');
+    toast('Signed in as ' + u.name + ' (' + (u.role === 'admin' ? 'Admin' : 'User') + ')');
+    return true;
+  }
+
+  /* =================== Admin console =================== */
+  ui.adm = { uq: '', urole: 'all', ustatus: 'all', table: 'companies', page: 0, dq: '', aq: '', aaction: 'all' };
+  function roleMatrix() {
+    const y = '<span class="ok">✓</span>',
+      no = '<span class="muted">–</span>';
+    const rows = [
+      ['Chat with client agents', y, y],
+      ['Query the company database in Chat', 'Read and write, with confirmation', 'Read only'],
+      ['Delete or update database rows', 'Only through a Chat prompt', no],
+      ['Create agents', y, state.policy.allowAgentCreate ? y : 'Turned off'],
+      ['Delete agents', 'Any agent', 'Own agents only'],
+      ['Upload documents', y, state.policy.allowUploads ? y : 'Turned off'],
+      ['Nova Live AI', y, state.policy.allowLive ? y : 'Turned off'],
+      ['Manage users', y, no],
+      ['Browse database tables (read-only)', y, no],
+      ['View audit log', y, no],
+      ['Reset demo data', y, no],
+    ];
+    return (
+      '<div class="table-wrap"><table class="tbl" data-testid="role-matrix"><thead><tr><th>Capability</th><th>Admin</th><th>User</th></tr></thead><tbody>' +
+      rows
+        .map(
+          (r) =>
+            '<tr><td class="wrap">' +
+            r[0] +
+            '</td><td class="wrap">' +
+            r[1] +
+            '</td><td class="wrap">' +
+            r[2] +
+            '</td></tr>',
+        )
+        .join('') +
+      '</tbody></table></div>'
+    );
+  }
+  function admUsers() {
+    const A = ui.adm;
+    const q = A.uq.trim().toLowerCase();
+    return state.users.filter(
+      (u) =>
+        (!q || u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q)) &&
+        (A.urole === 'all' || u.role === A.urole) &&
+        (A.ustatus === 'all' || u.status === A.ustatus),
+    );
+  }
+  function viewAdmin(r) {
+    const tab = r.tab,
+      u = me();
+    const nav = [
+      ['dashboard', 'Dashboard', 'chart', 'admin'],
+      ['users', 'Users', 'user', 'admin-users'],
+      ['agents', 'Agents', 'bot', 'admin-agents'],
+      ['database', 'Database', 'book', 'admin-database'],
+      ['audit', 'Audit log', 'list', 'admin-audit'],
+      ['settings', 'Settings', 'sliders', 'admin-settings'],
+    ];
+    let title = '',
+      body = '';
+    if (tab === 'dashboard') {
+      title = 'Dashboard';
+      const rows = DB ? TABLES.map((t) => [t, dbq1('SELECT COUNT(*) FROM ' + t)]) : [];
+      const total = rows.reduce((s, x) => s + x[1], 0);
+      const max = Math.max(1, ...rows.map((x) => x[1]));
+      body =
+        '<div class="stats" data-testid="admin-stats"><div class="stat"><b data-testid="adm-stat-users">' +
+        state.users.length +
+        '</b><span>Users (' +
+        state.users.filter((x) => x.role === 'admin').length +
+        ' admin)</span></div><div class="stat"><b data-testid="adm-stat-suspended">' +
+        state.users.filter((x) => x.status !== 'active').length +
+        '</b><span>Suspended</span></div><div class="stat"><b data-testid="adm-stat-agents">' +
+        state.agents.length +
+        '</b><span>Agents</span></div><div class="stat"><b data-testid="adm-stat-docs">' +
+        state.docs.length +
+        '</b><span>Documents</span></div><div class="stat"><b data-testid="adm-stat-chats">' +
+        state.chats.length +
+        '</b><span>Chats, all users</span></div><div class="stat"><b data-testid="adm-stat-companies">' +
+        (DB ? dbq1('SELECT COUNT(*) FROM companies') : 0) +
+        '</b><span>Companies in database</span></div><div class="stat"><b data-testid="adm-stat-rows">' +
+        total.toLocaleString('en-US') +
+        '</b><span>Database rows</span></div></div>' +
+        '<div class="two"><section class="card"><h2>Database tables</h2><div class="list-rows" style="margin-top:8px" data-testid="adm-table-sizes">' +
+        rows
+          .map(
+            (x) =>
+              '<div><span style="width:160px;font-family:var(--mono);font-size:.85rem">' +
+              x[0] +
+              '</span><span class="meter" style="flex:1"><i style="width:' +
+              Math.max(2, (x[1] / max) * 100) +
+              '%"></i></span><span class="badge">' +
+              x[1] +
+              '</span></div>',
+          )
+          .join('') +
+        '</div></section>' +
+        '<section class="card"><h2>Recent activity</h2><div class="list-rows" style="margin-top:8px" data-testid="adm-recent-audit">' +
+        (state.audit
+          .slice(0, 8)
+          .map(
+            (a) =>
+              '<div><span class="pill">' +
+              esc(a.action) +
+              '</span><span style="flex:1;min-width:0" class="wrap">' +
+              esc(a.detail) +
+              '<small class="muted" style="display:block">' +
+              esc(a.actor) +
+              ' · ' +
+              fmtAgo(a.ts) +
+              '</small></span></div>',
+          )
+          .join('') || '<div class="muted">No activity yet.</div>') +
+        '</div></section></div>' +
+        '<section class="card" style="margin-top:14px"><h2>Roles and access</h2><p class="card-sub">What each role can do in this workspace. User limits marked “Turned off” are set in Settings.</p>' +
+        roleMatrix() +
+        '</section>';
+    } else if (tab === 'users') {
+      title = 'Users';
+      const A = ui.adm;
+      const list = admUsers();
+      body =
+        '<div class="toolbar"><input class="inp grow" type="search" id="adm-uq" placeholder="Search name or email" value="' +
+        esc(A.uq) +
+        '" data-testid="adm-input-user-search" aria-label="Search users"><select class="inp" id="adm-urole" data-testid="adm-select-role-filter" aria-label="Role"><option value="all">All roles</option><option value="admin"' +
+        (A.urole === 'admin' ? ' selected' : '') +
+        '>Admin</option><option value="user"' +
+        (A.urole === 'user' ? ' selected' : '') +
+        '>User</option></select><select class="inp" id="adm-ustatus" data-testid="adm-select-status-filter" aria-label="Status"><option value="all">All statuses</option><option value="active"' +
+        (A.ustatus === 'active' ? ' selected' : '') +
+        '>Active</option><option value="suspended"' +
+        (A.ustatus === 'suspended' ? ' selected' : '') +
+        '>Suspended</option></select><span class="count" data-testid="adm-user-count">' +
+        plural(list.length, 'user') +
+        '</span><button class="btn primary" data-action="adm-add-user" data-testid="adm-btn-add-user">' +
+        icon('plus', 'sm') +
+        'Add user</button></div>' +
+        '<section class="card" style="padding:6px 12px"><div class="table-wrap"><table class="tbl" data-testid="adm-user-table"><thead><tr><th>User</th><th>Role</th><th>Sign-in</th><th>Status</th><th>Last sign-in</th><th>Chats</th><th><span class="visually-hidden">Actions</span></th></tr></thead><tbody>' +
+        list
+          .map((x) => {
+            const self = x.id === u.id;
+            return (
+              '<tr data-testid="adm-user-row" data-user-id="' +
+              x.id +
+              '"><td class="name"><span data-testid="adm-user-name">' +
+              esc(x.name) +
+              '</span><small class="muted" style="display:block;font-weight:400" data-testid="adm-user-email">' +
+              esc(x.email) +
+              '</small></td><td><span class="pill ' +
+              (x.role === 'admin' ? 'role-admin' : '') +
+              '" data-testid="adm-user-role">' +
+              cap1(x.role) +
+              '</span></td><td data-testid="adm-user-provider">' +
+              cap1(x.provider) +
+              '</td><td><span class="pill ' +
+              (x.status === 'active' ? 'accent' : 'warn') +
+              '" data-testid="adm-user-status">' +
+              cap1(x.status) +
+              '</span></td><td>' +
+              (x.lastLogin ? fmtAgo(x.lastLogin) : 'Never') +
+              '</td><td>' +
+              state.chats.filter((c) => c.ownerId === x.id).length +
+              '</td>' +
+              '<td><button class="btn sm ghost" data-action="adm-edit-user" data-id="' +
+              x.id +
+              '" data-testid="adm-btn-edit-user">Edit</button><button class="btn sm ghost" data-action="adm-toggle-user" data-id="' +
+              x.id +
+              '" data-testid="adm-btn-toggle-status" ' +
+              (self ? 'disabled title="You can’t suspend yourself"' : '') +
+              '>' +
+              (x.status === 'active' ? 'Suspend' : 'Activate') +
+              '</button>' +
+              (x.provider === 'email'
+                ? '<button class="btn sm ghost" data-action="adm-reset-pw" data-id="' +
+                  x.id +
+                  '" data-testid="adm-btn-reset-password">Reset password</button>'
+                : '') +
+              '<button class="btn sm ghost danger-text" data-action="adm-delete-user" data-id="' +
+              x.id +
+              '" data-testid="adm-btn-delete-user" ' +
+              (self ? 'disabled title="You can’t delete yourself"' : '') +
+              '>Delete</button></td></tr>'
+            );
+          })
+          .join('') +
+        '</tbody></table></div>' +
+        (list.length
+          ? ''
+          : '<div class="empty" data-testid="adm-users-empty" style="margin:12px 0">No users match these filters.</div>') +
+        '</section>';
+    } else if (tab === 'agents') {
+      title = 'Agents';
+      body =
+        '<section class="card" style="padding:6px 12px"><div class="table-wrap"><table class="tbl" data-testid="adm-agent-table"><thead><tr><th>Agent</th><th>Client</th><th>Owner</th><th>Documents</th><th>Chats</th><th>Created</th><th></th></tr></thead><tbody>' +
+        state.agents
+          .map((a) => {
+            const o = state.users.find((x) => x.id === a.ownerId);
+            return (
+              '<tr data-testid="adm-agent-row"><td class="name">' +
+              avatar(a, 'xs') +
+              ' ' +
+              esc(a.name) +
+              '</td><td>' +
+              esc(a.client) +
+              '</td><td data-testid="adm-agent-owner">' +
+              esc(o ? o.name : 'Deleted user') +
+              '</td><td>' +
+              agentDocs(a.id).length +
+              '</td><td>' +
+              state.chats.filter((c) => c.agentId === a.id).length +
+              '</td><td>' +
+              fmtAgo(a.createdAt) +
+              '</td><td><a class="btn sm ghost" href="#agent-' +
+              a.id +
+              '" data-testid="adm-btn-open-agent">Open</a><button class="btn sm ghost danger-text" data-action="delete-agent" data-id="' +
+              a.id +
+              '" data-testid="adm-btn-delete-agent">Delete</button></td></tr>'
+            );
+          })
+          .join('') +
+        '</tbody></table></div>' +
+        (state.agents.length ? '' : '<div class="empty">No agents.</div>') +
+        '</section>';
+    } else if (tab === 'database') {
+      title = 'Database';
+      const A = ui.adm;
+      if (!TABLES.includes(A.table)) A.table = 'companies';
+      if (!DB) body = '<div class="empty"><h2>Database unavailable</h2><p>' + esc(dbError) + '</p></div>';
+      else {
+        const cols = dbq('PRAGMA table_info(' + A.table + ')').rows;
+        const q = A.dq.trim();
+        const where = q ? ' WHERE ' + cols.map((c) => 'CAST(' + c[1] + ' AS TEXT) LIKE ?').join(' OR ') : '';
+        const params = q ? cols.map(() => '%' + q + '%') : [];
+        const total = dbq1('SELECT COUNT(*) FROM ' + A.table + where, params);
+        const pages = Math.max(1, Math.ceil(total / 25));
+        if (A.page >= pages) A.page = pages - 1;
+        const data = dbq('SELECT * FROM ' + A.table + where + ' LIMIT 25 OFFSET ' + A.page * 25, params);
+        const ex = {
+          invoices: 'delete invoice ',
+          bills: 'delete bill ',
+          customers: 'delete customer ',
+          vendors: 'delete vendor ',
+          items: 'delete item ',
+          companies: 'delete company ',
+          payments: 'delete payment ',
+          journal_entries: 'delete journal ',
+          erp_modules: 'delete module ',
+          budgets: 'delete budget ',
+          financial_statements: 'delete statement ',
+        };
+        const example =
+          ex[A.table] && data.rows[0] ? ex[A.table] + data.rows[0][0] : '/sql SELECT * FROM ' + A.table + ' LIMIT 10';
+        body =
+          '<div class="banner info" data-testid="adm-db-readonly">' +
+          icon('shield', 'sm') +
+          ' <span><b>Read-only view.</b> The admin console can’t delete or edit database rows. To change data, give a prompt in Chat, for example “' +
+          esc(example) +
+          '”. You’ll be asked to confirm before anything changes.</span><button class="btn sm" data-action="adm-try-chat" data-value="' +
+          esc(example) +
+          '" data-testid="adm-btn-try-chat">Try it in Chat</button></div>' +
+          '<div class="db-grid"><nav class="card db-tables" data-testid="adm-db-tables">' +
+          TABLES.map(
+            (t) =>
+              '<button class="pop-item" data-action="adm-table" data-value="' +
+              t +
+              '" aria-current="' +
+              (t === A.table) +
+              '" data-testid="adm-db-table"><span class="pi-text" style="font-family:var(--mono);font-size:.86rem">' +
+              t +
+              '</span><span class="badge">' +
+              dbq1('SELECT COUNT(*) FROM ' + t) +
+              '</span></button>',
+          ).join('') +
+          '</nav>' +
+          '<section class="card" style="min-width:0"><div class="toolbar"><h2 style="font-family:var(--mono)" data-testid="adm-db-table-name">' +
+          A.table +
+          '</h2><input class="inp grow" type="search" id="adm-dq" placeholder="Search any column" value="' +
+          esc(A.dq) +
+          '" data-testid="adm-db-search" aria-label="Search rows"><span class="count" data-testid="adm-db-row-count">' +
+          plural(total, 'row') +
+          '</span>' +
+          '<button class="btn sm" data-action="adm-page" data-value="-1" data-testid="adm-db-prev" ' +
+          (A.page <= 0 ? 'disabled' : '') +
+          '>Previous</button><span class="count" data-testid="adm-db-page">Page ' +
+          (A.page + 1) +
+          ' of ' +
+          pages +
+          '</span><button class="btn sm" data-action="adm-page" data-value="1" data-testid="adm-db-next" ' +
+          (A.page >= pages - 1 ? 'disabled' : '') +
+          '>Next</button></div>' +
+          '<div class="table-wrap"><table class="tbl dense" data-testid="adm-db-grid"><thead><tr>' +
+          data.cols.map((c) => '<th>' + esc(c) + '</th>').join('') +
+          '</tr></thead><tbody>' +
+          data.rows
+            .map(
+              (rw) =>
+                '<tr data-testid="adm-db-row">' + rw.map((v) => '<td>' + esc(fmtCell(v)) + '</td>').join('') + '</tr>',
+            )
+            .join('') +
+          '</tbody></table></div>' +
+          (data.rows.length
+            ? ''
+            : '<div class="empty" data-testid="adm-db-empty" style="margin-top:10px">No rows match.</div>') +
+          '<details class="sqlbox" style="margin-top:12px" data-testid="adm-db-schema"><summary>Schema</summary><pre class="sql">' +
+          esc(
+            cols.map((c) => c[1] + ' ' + c[2] + (c[5] ? ' PRIMARY KEY' : '') + (c[3] ? ' NOT NULL' : '')).join('\n'),
+          ) +
+          '</pre></details></section></div>';
+      }
+    } else if (tab === 'audit') {
+      title = 'Audit log';
+      const A = ui.adm;
+      const acts = [...new Set(state.audit.map((a) => a.action))].sort();
+      const q = A.aq.trim().toLowerCase();
+      const list = state.audit.filter(
+        (a) =>
+          (A.aaction === 'all' || a.action === A.aaction) &&
+          (!q || (a.actor + ' ' + a.detail).toLowerCase().includes(q)),
+      );
+      body =
+        '<div class="toolbar"><input class="inp grow" type="search" id="adm-aq" placeholder="Search actor or detail" value="' +
+        esc(A.aq) +
+        '" data-testid="adm-audit-search" aria-label="Search log"><select class="inp" id="adm-aaction" data-testid="adm-audit-action" aria-label="Action"><option value="all">All actions</option>' +
+        acts.map((a) => '<option' + (A.aaction === a ? ' selected' : '') + '>' + esc(a) + '</option>').join('') +
+        '</select><span class="count" data-testid="adm-audit-count">' +
+        plural(list.length, 'event') +
+        '</span><button class="btn" data-action="adm-export-audit" data-testid="adm-btn-export-audit">' +
+        icon('download', 'sm') +
+        'Export CSV</button></div>' +
+        '<section class="card" style="padding:6px 12px"><div class="table-wrap"><table class="tbl" data-testid="adm-audit-table"><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Detail</th></tr></thead><tbody>' +
+        list
+          .slice(0, 200)
+          .map(
+            (a) =>
+              '<tr data-testid="adm-audit-row"><td>' +
+              fmtDate(a.ts) +
+              '</td><td>' +
+              esc(a.actor) +
+              '</td><td><span class="pill">' +
+              esc(a.action) +
+              '</span></td><td class="wrap">' +
+              esc(a.detail) +
+              '</td></tr>',
+          )
+          .join('') +
+        '</tbody></table></div>' +
+        (list.length
+          ? ''
+          : '<div class="empty" style="margin:12px 0" data-testid="adm-audit-empty">No events yet.</div>') +
+        '</section>';
+    } else {
+      title = 'Settings';
+      const P = state.policy;
+      const sw = (k, t, d) =>
+        '<div class="switch-row"><div class="sr-text"><span>' +
+        t +
+        '</span><small>' +
+        d +
+        '</small></div><span class="switch"><input type="checkbox" role="switch" data-action="adm-policy" data-value="' +
+        k +
+        '" ' +
+        (P[k] ? 'checked' : '') +
+        ' aria-label="' +
+        esc(t) +
+        '" data-testid="adm-switch-' +
+        k +
+        '"><span></span></span></div>';
+      body =
+        '<div class="stack"><section class="card"><h2>User permissions</h2><p class="card-sub">Limits for the User role. Admins always keep full access.</p>' +
+        sw('allowLive', 'Allow Nova Live AI', 'Users can switch to AI answers that use their Claude account.') +
+        sw('allowUploads', 'Allow document uploads', 'Users can upload files and add text to knowledge bases.') +
+        sw('allowAgentCreate', 'Allow agent creation', 'Users can create their own agents.') +
+        '</section>' +
+        '<section class="card"><h2>Database</h2><p class="card-sub">A SQLite database with ' +
+        TABLES.length +
+        ' tables runs in this browser. The same schema is available as a MySQL script.</p><div class="ac-actions" style="margin-top:12px"><button class="btn" data-action="adm-export-sql" data-testid="adm-btn-export-sql">' +
+        icon('download', 'sm') +
+        'Export current data as SQL</button><button class="btn danger-text" data-action="adm-restore-db" data-testid="adm-btn-restore-db">' +
+        icon('refresh', 'sm') +
+        'Restore sample database</button></div></section>' +
+        '<section class="card"><h2>Workspace data</h2><p class="card-sub">Restores sample agents, documents, chats, users and schedules.</p><div class="ac-actions" style="margin-top:12px"><button class="btn danger-text" data-action="reset-data" data-testid="adm-btn-reset-data">Reset demo data</button></div></section></div>';
+    }
+    return (
+      '<div class="adm" data-testid="admin-layout"><aside class="adm-rail" data-testid="admin-nav"><div class="adm-brand">' +
+      logoSvg() +
+      '<div><b>Control Room</b><small>Admin console</small></div></div><nav class="adm-nav">' +
+      nav
+        .map(
+          (n) =>
+            '<a href="#' +
+            n[3] +
+            '" class="adm-link" data-testid="admin-nav-' +
+            n[0] +
+            '" ' +
+            (tab === n[0] ? 'aria-current="page"' : '') +
+            '>' +
+            icon(n[2]) +
+            n[1] +
+            '</a>',
+        )
+        .join('') +
+      '</nav><div class="adm-sep"></div><a href="#new" class="adm-link" data-testid="admin-open-chat">' +
+      icon('chat') +
+      'Open chat workspace</a><span class="spacer"></span>' +
+      '<div class="adm-me"><span class="uavatar">' +
+      esc(initials(u.name)) +
+      '</span><div style="min-width:0"><b data-testid="admin-name">' +
+      esc(u.name) +
+      '</b><small>' +
+      esc(u.email) +
+      '</small></div><span class="pill role-admin" data-testid="user-role">Admin</span></div><button class="adm-link" data-action="logout" data-testid="admin-logout">' +
+      icon('logout') +
+      'Log out</button></aside>' +
+      '<main class="adm-main" data-testid="admin-main"><header class="adm-head"><div><span class="adm-crumb">Admin console</span><h1 data-testid="page-title">' +
+      title +
+      '</h1></div><span class="spacer"></span><button class="iconbtn" data-action="toggle-theme" data-testid="btn-theme" aria-label="Switch theme">' +
+      icon(resolvedDark() ? 'sun' : 'moon') +
+      '</button></header><div class="adm-body">' +
+      body +
+      '</div></main></div>'
+    );
+  }
+  function modalX(m) {
+    const e = m.errors || {},
+      v = m.values || {};
+    if (m.type === 'x-sso') {
+      const P = cap1(m.provider);
+      const accts = state.users.filter((x) => x.provider === m.provider);
+      return (
+        mHead('Continue with ' + P) +
+        '<div class="modal-body pad"><p class="card-sub" style="margin:0 0 12px">Simulated ' +
+        P +
+        ' sign-in for testing. Nothing leaves this page.</p>' +
+        (m.banner ? '<div class="banner" data-testid="sso-error">' + esc(m.banner) + '</div>' : '') +
+        '<div class="list-rows" data-testid="sso-accounts">' +
+        accts
+          .map(
+            (x) =>
+              '<div><button class="pop-item" data-action="sso-pick" data-id="' +
+              x.id +
+              '" data-testid="sso-account"><span class="uavatar">' +
+              esc(initials(x.name)) +
+              '</span><span class="pi-text">' +
+              esc(x.name) +
+              '<small>' +
+              esc(x.email) +
+              '</small></span></button></div>',
+          )
+          .join('') +
+        '</div>' +
+        '<form data-form="x-sso-email" novalidate style="margin-top:12px"><label class="lbl" for="sso-email">Use another ' +
+        P +
+        ' account</label><input class="inp' +
+        (e.email ? ' invalid' : '') +
+        '" id="sso-email" name="email" type="email" value="' +
+        esc(v.email || '') +
+        '" placeholder="name@' +
+        (m.provider === 'google' ? 'gmail.com' : 'icloud.com') +
+        '" data-testid="input-sso-email">' +
+        fieldErr(e, 'email', 'error-sso-email') +
+        '<div class="row-end"><button class="btn primary" data-testid="btn-sso-continue">Continue</button></div></form></div>'
+      );
+    }
+    if (m.type === 'x-user') {
+      return (
+        '<form data-form="x-user" data-id="' +
+        (m.id || '') +
+        '" novalidate>' +
+        mHead(m.id ? 'Edit user' : 'Add user') +
+        '<div class="modal-body">' +
+        '<label class="lbl" for="xu-name">Full name</label><input class="inp' +
+        (e.name ? ' invalid' : '') +
+        '" id="xu-name" name="name" maxlength="60" value="' +
+        esc(v.name || '') +
+        '" data-testid="adm-input-user-name">' +
+        fieldErr(e, 'name', 'adm-error-user-name') +
+        '<label class="lbl" for="xu-email">Email</label><input class="inp' +
+        (e.email ? ' invalid' : '') +
+        '" id="xu-email" name="email" type="email" value="' +
+        esc(v.email || '') +
+        '" data-testid="adm-input-user-email" ' +
+        (m.id ? 'readonly' : '') +
+        '>' +
+        fieldErr(e, 'email', 'adm-error-user-email') +
+        '<div class="grid2"><div><label class="lbl" for="xu-role">Role</label><select class="inp' +
+        (e.role ? ' invalid' : '') +
+        '" id="xu-role" name="role" data-testid="adm-select-user-role"><option value="user"' +
+        (v.role !== 'admin' ? ' selected' : '') +
+        '>User</option><option value="admin"' +
+        (v.role === 'admin' ? ' selected' : '') +
+        '>Admin</option></select>' +
+        fieldErr(e, 'role', 'adm-error-user-role') +
+        '</div>' +
+        '<div><label class="lbl" for="xu-prov">Sign-in method</label><select class="inp" id="xu-prov" name="provider" data-testid="adm-select-user-provider" ' +
+        (m.id ? 'disabled' : '') +
+        '>' +
+        ['email', 'google', 'apple']
+          .map((p) => '<option value="' + p + '"' + (v.provider === p ? ' selected' : '') + '>' + cap1(p) + '</option>')
+          .join('') +
+        '</select></div></div>' +
+        (m.id
+          ? ''
+          : '<label class="lbl" for="xu-pw">Password <span class="opt">(email sign-in only)</span></label><input class="inp' +
+            (e.password ? ' invalid' : '') +
+            '" id="xu-pw" name="password" type="password" data-testid="adm-input-user-password">' +
+            fieldErr(e, 'password', 'adm-error-user-password') +
+            '<div class="help"><span>At least 8 characters with a letter and a number.</span></div>') +
+        '</div><div class="modal-foot"><button type="button" class="btn" data-action="close-modal" data-testid="btn-cancel">Cancel</button><button class="btn primary" data-testid="adm-btn-save-user">' +
+        (m.id ? 'Save changes' : 'Add user') +
+        '</button></div></form>'
+      );
+    }
+    return '';
+  }
+  function sqlDump() {
+    let s = '-- ERP Consultant Copilot data export ' + new Date().toISOString() + '\nSET FOREIGN_KEY_CHECKS=0;\n';
+    dbq("SELECT name, sql FROM sqlite_master WHERE type = 'table' ORDER BY rowid").rows.forEach(([t, ddl]) => {
+      s += '\n' + ddl + ';\n';
+      const r = dbq('SELECT * FROM ' + t);
+      for (let i = 0; i < r.rows.length; i += 100)
+        s +=
+          'INSERT INTO ' +
+          t +
+          ' (' +
+          r.cols.join(',') +
+          ') VALUES\n' +
+          r.rows
+            .slice(i, i + 100)
+            .map(
+              (x) =>
+                '(' +
+                x
+                  .map((v) =>
+                    v == null ? 'NULL' : typeof v === 'number' ? v : "'" + String(v).replace(/'/g, "''") + "'",
+                  )
+                  .join(',') +
+                ')',
+            )
+            .join(',\n') +
+          ';\n';
+    });
+    return s + 'SET FOREIGN_KEY_CHECKS=1;\n';
+  }
+
+  /* =================== New event handling =================== */
+  document.addEventListener(
+    'click',
+    (e) => {
+      const el = e.target.closest('[data-action="logout"]');
+      if (el && me()) {
+        audit('logout', 'Signed out');
+        save();
+      }
+    },
+    true,
+  );
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-action]');
+    if (!el || el.matches('input') || el.disabled) return;
+    const a = el.dataset.action,
+      id = el.dataset.id,
+      val = el.dataset.value;
+    switch (a) {
+      case 'sso':
+        openModal({ type: 'x-sso', provider: val, values: {}, errors: {} });
+        break;
+      case 'sso-pick': {
+        const u = state.users.find((x) => x.id === id);
+        if (!u) break;
+        if (u.status !== 'active') {
+          ui.modal.banner = 'This account is suspended. Contact your administrator.';
+          audit('login_blocked', u.email, u);
+          renderModal();
+          break;
+        }
+        ui.modal = null;
+        renderModal();
+        doLogin(u, u.provider);
+        break;
+      }
+      case 'change-email':
+        ui.login.step = 'email';
+        ui.login.errors = {};
+        ui.login.banner = '';
+        render();
+        setTimeout(() => {
+          const x = $('#login-email');
+          if (x) x.focus();
+        }, 0);
+        break;
+      case 'demo-accounts':
+        ui.login.showDemo = !ui.login.showDemo;
+        render();
+        break;
+      case 'confirm-write': {
+        const f = findMsg(id);
+        if (!f || !f.msg.pending || f.msg.pending.status !== 'pending') break;
+        const p = f.msg.pending;
+        if (!isAdmin()) {
+          toast('Only admins can change the database.', 'error');
+          break;
+        }
+        try {
+          DB.run('PRAGMA foreign_keys=ON;');
+          DB.run(p.sql, p.params);
+          p.changed = DB.getRowsModified();
+          p.status = 'done';
+          saveDb();
+          audit(
+            'db_' + p.verb,
+            p.summary.replace(/\*\*/g, '') + ' ' + fillSql(p.sql, p.params) + ' (' + p.changed + ' rows)',
+          );
+          toast((p.verb === 'delete' ? 'Deleted ' : 'Updated ') + plural(p.changed, 'row'));
+        } catch (err) {
+          p.status = 'error';
+          p.error = 'The change failed: ' + err.message;
+        }
+        save();
+        render();
+        break;
+      }
+      case 'cancel-write': {
+        const f = findMsg(id);
+        if (f && f.msg.pending && f.msg.pending.status === 'pending') {
+          f.msg.pending.status = 'cancelled';
+          save();
+          render();
+          toast('Change cancelled');
+        }
+        break;
+      }
+      case 'adm-add-user':
+        openModal({ type: 'x-user', values: { role: 'user', provider: 'email' }, errors: {} });
+        break;
+      case 'adm-edit-user': {
+        const u = state.users.find((x) => x.id === id);
+        if (u) openModal({ type: 'x-user', id, values: Object.assign({}, u), errors: {} });
+        break;
+      }
+      case 'adm-toggle-user': {
+        const u = state.users.find((x) => x.id === id);
+        if (!u || u.id === session.userId) break;
+        if (
+          u.status === 'active' &&
+          u.role === 'admin' &&
+          state.users.filter((x) => x.role === 'admin' && x.status === 'active').length <= 1
+        ) {
+          toast('You can’t suspend the last active admin.', 'error');
+          break;
+        }
+        u.status = u.status === 'active' ? 'suspended' : 'active';
+        audit(u.status === 'active' ? 'user_activated' : 'user_suspended', u.email);
+        save();
+        render();
+        toast(u.name + (u.status === 'active' ? ' activated' : ' suspended'));
+        break;
+      }
+      case 'adm-reset-pw': {
+        const u = state.users.find((x) => x.id === id);
+        if (!u) break;
+        confirmBox(
+          'Reset password?',
+          '“' + u.name + '” will need to sign in with a temporary password.',
+          'Reset password',
+          false,
+          () => {
+            u.password = 'Temp@1234';
+            audit('password_reset', u.email);
+            save();
+            render();
+            toast('Temporary password for ' + u.email + ': Temp@1234');
+          },
+        );
+        break;
+      }
+      case 'adm-delete-user': {
+        const u = state.users.find((x) => x.id === id);
+        if (!u) break;
+        if (u.id === session.userId) {
+          toast('You can’t delete your own account.', 'error');
+          break;
+        }
+        if (u.role === 'admin' && state.users.filter((x) => x.role === 'admin').length <= 1) {
+          toast('You can’t delete the last admin.', 'error');
+          break;
+        }
+        const cc = state.chats.filter((c) => c.ownerId === u.id).length;
+        confirmBox(
+          'Delete user?',
+          '“' +
+            u.name +
+            '” (' +
+            u.email +
+            ') and their ' +
+            plural(cc, 'chat') +
+            ' will be deleted. Agents they created move to you.',
+          'Delete user',
+          true,
+          () => {
+            state.users = state.users.filter((x) => x.id !== u.id);
+            state.chats = state.chats.filter((c) => c.ownerId !== u.id);
+            state.agents.forEach((a) => {
+              if (a.ownerId === u.id) a.ownerId = session.userId;
+            });
+            audit('user_deleted', u.email);
+            save();
+            render();
+            toast('User deleted');
+          },
+        );
+        break;
+      }
+      case 'adm-table':
+        ui.adm.table = val;
+        ui.adm.page = 0;
+        ui.adm.dq = '';
+        render();
+        break;
+      case 'adm-page':
+        ui.adm.page = Math.max(0, ui.adm.page + +val);
+        render();
+        break;
+      case 'adm-try-chat':
+        ui.mode = 'ask';
+        ui.draft.home = val;
+        go('new');
+        focusComposerSoon();
+        break;
+      case 'adm-export-audit':
+        saveFile(
+          'audit-log.csv',
+          'Time,Actor,Role,Action,Detail\n' +
+            state.audit
+              .map((a) =>
+                [new Date(a.ts).toISOString(), a.actor, a.role, a.action, a.detail]
+                  .map((c) => '"' + String(c).replace(/"/g, '""') + '"')
+                  .join(','),
+              )
+              .join('\n'),
+          'Audit log exported',
+        );
+        break;
+      case 'adm-export-sql':
+        if (DB) saveFile('erp_copilot_export.sql', sqlDump(), 'Database exported as SQL');
+        break;
+      case 'adm-restore-db':
+        confirmBox(
+          'Restore sample database?',
+          'Every company, invoice and financial record returns to the original sample data. Changes made through Chat will be lost.',
+          'Restore database',
+          true,
+          () => {
+            DB = seedDb();
+            saveDb();
+            audit('db_restored', 'Sample database restored');
+            save();
+            render();
+            toast('Sample database restored');
+          },
+        );
+        break;
+    }
+  });
+  document.addEventListener('change', (e) => {
+    const t = e.target;
+    if (t.dataset.action === 'adm-policy') {
+      state.policy[t.dataset.value] = t.checked;
+      audit('policy_changed', t.dataset.value + ' = ' + (t.checked ? 'on' : 'off'));
+      save();
+      render();
+      toast('Permissions updated');
+      return;
+    }
+    if (t.id === 'adm-urole') {
+      ui.adm.urole = t.value;
+      render();
+    }
+    if (t.id === 'adm-ustatus') {
+      ui.adm.ustatus = t.value;
+      render();
+    }
+    if (t.id === 'adm-aaction') {
+      ui.adm.aaction = t.value;
+      render();
+    }
+  });
+  document.addEventListener('input', (e) => {
+    const t = e.target;
+    if (t.id === 'adm-uq') {
+      ui.adm.uq = t.value;
+      render();
+    } else if (t.id === 'adm-dq') {
+      ui.adm.dq = t.value;
+      ui.adm.page = 0;
+      render();
+    } else if (t.id === 'adm-aq') {
+      ui.adm.aq = t.value;
+      render();
+    }
+  });
+  document.addEventListener('submit', (e) => {
+    const f = e.target,
+      kind = f.dataset.form;
+    if (kind === 'auth-email') {
+      e.preventDefault();
+      const L = ui.login;
+      const email = f.elements.email.value.trim();
+      L.email = email;
+      L.errors = {};
+      L.banner = '';
+      if (!email) L.errors.email = 'Email is required';
+      else if (!EMAIL_RE.test(email)) L.errors.email = 'Enter a valid email address';
+      else {
+        const u = userByEmail(email);
+        if (!u) L.errors.email = 'We couldn’t find an account with that email.';
+        else if (u.provider !== 'email')
+          L.errors.email =
+            'This account signs in with ' + cap1(u.provider) + '. Use Continue with ' + cap1(u.provider) + '.';
+        else L.step = 'password';
+      }
+      render();
+      if (L.step === 'password')
+        setTimeout(() => {
+          const p = $('#login-password');
+          if (p) p.focus();
+        }, 0);
+      else focusInvalid();
+      return;
+    }
+    if (kind === 'auth-pw') {
+      e.preventDefault();
+      const L = ui.login;
+      if (L.loading || L.lockUntil > now()) return;
+      const pw = f.elements.password.value;
+      L.remember = f.elements.remember.checked;
+      L.errors = {};
+      L.banner = '';
+      if (!pw) {
+        L.errors.password = 'Password is required';
+        render();
+        focusInvalid();
+        return;
+      }
+      const u = userByEmail(L.email);
+      L.loading = true;
+      render();
+      setTimeout(() => {
+        L.loading = false;
+        if (u && u.password === pw) {
+          doLogin(u, 'email');
+          return;
+        }
+        L.attempts = (L.attempts || 0) + 1;
+        audit('login_failed', L.email, null);
+        save();
+        if (L.attempts >= 5) L.lockUntil = now() + 30000;
+        else
+          L.banner =
+            'Incorrect password.' +
+            (L.attempts >= 3 ? ' ' + plural(5 - L.attempts, 'attempt') + ' left before a 30-second lockout.' : '');
+        render();
+        const pp = $('#login-password');
+        if (pp) pp.focus();
+      }, 600);
+      return;
+    }
+    if (kind === 'x-sso-email') {
+      e.preventDefault();
+      const m = ui.modal;
+      const em = f.elements.email.value.trim();
+      m.values = { email: em };
+      m.errors = {};
+      m.banner = '';
+      if (!em) m.errors.email = 'Email is required';
+      else if (!EMAIL_RE.test(em)) m.errors.email = 'Enter a valid email address';
+      else {
+        const u = userByEmail(em);
+        if (!u || u.provider !== m.provider)
+          m.errors.email = 'No ' + cap1(m.provider) + ' account is linked to this email in this workspace.';
+        else if (u.status !== 'active') m.banner = 'This account is suspended. Contact your administrator.';
+        else {
+          ui.modal = null;
+          renderModal();
+          doLogin(u, u.provider);
+          return;
+        }
+      }
+      renderModal();
+      return;
+    }
+    if (kind === 'x-user') {
+      e.preventDefault();
+      const m = ui.modal;
+      const id = f.dataset.id;
+      const ex = id ? state.users.find((x) => x.id === id) : null;
+      const v = {
+        name: f.elements.name.value.trim(),
+        email: f.elements.email.value.trim(),
+        role: f.elements.role.value,
+        provider: ex ? ex.provider : f.elements.provider.value,
+        password: f.elements.password ? f.elements.password.value : '',
+      };
+      const errs = {};
+      if (!v.name) errs.name = 'Full name is required';
+      else if (v.name.length < 2) errs.name = 'Name must be at least 2 characters';
+      if (!v.email) errs.email = 'Email is required';
+      else if (!EMAIL_RE.test(v.email)) errs.email = 'Enter a valid email address';
+      else if (state.users.some((x) => x.id !== id && x.email.toLowerCase() === v.email.toLowerCase()))
+        errs.email = 'A user with this email already exists';
+      if (!id && v.provider === 'email') {
+        if (!v.password) errs.password = 'Password is required for email sign-in';
+        else if (v.password.length < 8 || !/[a-z]/i.test(v.password) || !/\d/.test(v.password))
+          errs.password = 'Use at least 8 characters with a letter and a number';
+      }
+      if (ex && ex.role === 'admin' && v.role !== 'admin') {
+        if (ex.id === session.userId) errs.role = 'You can’t remove your own admin role';
+        else if (state.users.filter((x) => x.role === 'admin').length <= 1)
+          errs.role = 'You can’t remove the last admin';
+      }
+      if (Object.keys(errs).length) {
+        m.values = v;
+        m.errors = errs;
+        renderModal();
+        return;
+      }
+      if (ex) {
+        const roleChanged = ex.role !== v.role;
+        ex.name = v.name;
+        ex.role = v.role;
+        audit(roleChanged ? 'role_changed' : 'user_updated', ex.email + (roleChanged ? ' → ' + v.role : ''));
+      } else {
+        state.users.push({
+          id: uid('u'),
+          name: v.name,
+          email: v.email,
+          password: v.provider === 'email' ? v.password : null,
+          role: v.role,
+          provider: v.provider,
+          status: 'active',
+          createdAt: now(),
+          lastLogin: null,
+        });
+        audit('user_created', v.email + ' (' + v.role + ')');
+      }
+      save();
+      closeModal();
+      render();
+      toast(ex ? 'User updated' : 'User added');
+      return;
+    }
+    if (kind === 'profile') {
+      setTimeout(() => {
+        const u = me();
+        if (u && !ui.profileErr && u.name !== state.settings.displayName) {
+          u.name = state.settings.displayName;
+          save();
+        }
+      }, 0);
+    }
+  });
+
+  /* =================== Server API integration (Express + MongoDB) ===================
+   Everything above this section is the original app. The functions below replace
+   the browser-only versions so that sign-in, users, permissions, the audit log and
+   the ERP database all live on the server. */
+  state.users = [];
+  state.audit = [];
+
+  // Keep server-owned data when "Reset demo data" rebuilds the local workspace.
+  function freshState() {
+    return {
+      v: 2,
+      settings: defaultSettings(),
+      agents: seedAgents().map((a) => Object.assign(a, { ownerId: 'u-admin' })),
+      docs: seedDocs(),
+      chats: [],
+      prompts: seedPrompts(),
+      schedules: seedSchedules(),
+      checklists: {},
+      usage: { questions: 0, liveCalls: 0 },
+      users: state ? state.users : [],
+      audit: state ? state.audit : [],
+      policy: state ? state.policy : { allowLive: true, allowUploads: true, allowAgentCreate: true },
+    };
+  }
+
+  /* ---------- HTTP helper ---------- */
+  async function api(path, opts) {
+    opts = opts || {};
+    const headers = { 'Content-Type': 'application/json' };
+    if (session && session.token) headers.Authorization = 'Bearer ' + session.token;
+    let res;
+    try {
+      res = await fetch(path, {
+        method: opts.method || 'GET',
+        headers,
+        body: opts.body ? JSON.stringify(opts.body) : undefined,
+      });
+    } catch (e) {
+      const err = new Error('Can’t reach the server. Check that it’s running and try again.');
+      err.code = 'network';
+      throw err;
+    }
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (e) {
+      data = null;
+    }
+    if (!res.ok) {
+      const err = new Error((data && data.message) || 'Request failed (' + res.status + ')');
+      err.status = res.status;
+      err.code = data && data.error;
+      err.data = data || {};
+      if (res.status === 401 && session && path !== '/api/auth/login') sessionExpired();
+      throw err;
+    }
+    return data;
+  }
+  function sessionExpired() {
+    session = null;
+    saveSession();
+    state.users = [];
+    state.audit = [];
+    DB = null;
+    setTimeout(() => {
+      go('login');
+      toast('Your session has expired. Sign in again.', 'error');
+    }, 0);
+  }
+
+  /* ---------- Database: snapshot from MongoDB into the in-browser SQL engine ---------- */
+  async function initDb() {
+    try {
+      SQL = await initSqlJs();
+    } catch (e) {
+      dbError = 'The SQL engine failed to load: ' + ((e && e.message) || e);
+    }
+  }
+  function saveDb() {
+    /* MongoDB is the source of truth; nothing to store locally. */
+  }
+  async function loadSnapshot() {
+    const s = await api('/api/data/snapshot');
+    const d = new SQL.Database();
+    d.exec(s.schema);
+    d.exec('BEGIN');
+    for (const t of Object.keys(s.tables)) {
+      const info = d.exec('PRAGMA table_info(' + t + ')')[0];
+      if (!info) continue;
+      const cols = info.values.map((c) => c[1]);
+      const st = d.prepare(
+        'INSERT INTO ' + t + ' (' + cols.join(',') + ') VALUES (' + cols.map(() => '?').join(',') + ')',
+      );
+      for (const doc of s.tables[t]) st.run(cols.map((c) => (doc[c] === undefined ? null : doc[c])));
+      st.free();
+    }
+    d.exec('COMMIT');
+    d.run('PRAGMA foreign_keys=ON;');
+    if (DB)
+      try {
+        DB.close();
+      } catch (e) {}
+    DB = d;
+    dbError = '';
+  }
+  async function refreshAdminData() {
+    if (!isAdmin()) return;
+    try {
+      const [u, a] = await Promise.all([api('/api/users'), api('/api/admin/audit')]);
+      state.users = u.users;
+      state.audit = a.audit;
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+  async function afterAuth(r) {
+    state.policy = r.policy || state.policy;
+    state.users = [r.user];
+    session.userId = r.user.id;
+    state.settings.displayName = r.user.name;
+    if (r.user.role === 'admin') await refreshAdminData();
+    try {
+      await loadSnapshot();
+    } catch (e) {
+      DB = null;
+      dbError = e.message;
+    }
+  }
+  async function boot() {
+    await initDb();
+    if (session && session.token) {
+      try {
+        await afterAuth(await api('/api/auth/me'));
+      } catch (e) {
+        session = null;
+        saveSession();
+        state.users = [];
+      }
+    } else session = null;
+    dbReady = true;
+    render();
+    loadCaps();
+  }
+  async function finishLogin(r, via) {
+    session = {
+      userId: r.user.id,
+      email: r.user.email,
+      token: r.token,
+      remember: ui.login.remember !== false,
+      provider: via,
+      at: now(),
+    };
+    saveSession();
+    dbReady = false;
+    render();
+    await afterAuth(r);
+    dbReady = true;
+    if (!isAdmin() && !state.policy.allowLive) ui.model = 'local';
+    ui.mode = 'ask';
+    ui.chatFilter = 'all';
+    ui.login = {
+      email: '',
+      remember: true,
+      errors: {},
+      banner: '',
+      loading: false,
+      showPw: false,
+      attempts: 0,
+      lockUntil: 0,
+      capsOn: false,
+      step: 'email',
+    };
+    save();
+    go(r.user.role === 'admin' ? 'admin' : 'new');
+    toast('Signed in as ' + r.user.name + ' (' + (r.user.role === 'admin' ? 'Admin' : 'User') + ')');
+  }
+  function audit(action, detail) {
+    const u = me();
+    state.audit.unshift({
+      id: uid('l'),
+      ts: now(),
+      actor: u ? u.email : 'unknown',
+      role: u ? u.role : '-',
+      action,
+      detail: detail || '',
+    });
+    if (session && session.token && (action === 'logout' || action === 'agent_deleted')) {
+      api('/api/auth/event', { method: 'POST', body: { action, detail } }).catch(() => {});
+    }
+  }
+  function ssoLogin(provider, email) {
+    api('/api/auth/sso', { method: 'POST', body: { provider, email } })
+      .then((r) => {
+        ui.modal = null;
+        renderModal();
+        finishLogin(r, cap1(provider));
+      })
+      .catch((err) => {
+        const m = ui.modal;
+        if (m && m.type === 'x-sso') {
+          if (err.code === 'suspended') m.banner = err.message;
+          else {
+            m.errors = { email: err.message };
+            m.values = { email };
+          }
+          renderModal();
+        } else toast(err.message, 'error');
+      });
+  }
+
+  /* ---------- Admin-confirmed database changes ---------- */
+  async function confirmWrite(id) {
+    const f = findMsg(id);
+    if (!f || !f.msg.pending || f.msg.pending.status !== 'pending') return;
+    const p = f.msg.pending;
+    if (!isAdmin()) {
+      toast('Only admins can change the database.', 'error');
+      return;
+    }
+    const pk = {};
+    TABLES.forEach((t) => {
+      const c = dbq('PRAGMA table_info(' + t + ')').rows.find((r) => r[5] === 1);
+      pk[t] = c ? c[1] : null;
+    });
+    const idsOf = (t) => new Set(dbq('SELECT ' + pk[t] + ' FROM ' + t).rows.map((r) => r[0]));
+    const rowsOf = (t) => {
+      const r = dbq('SELECT * FROM ' + t);
+      const m = new Map();
+      const k = r.cols.indexOf(pk[t]);
+      r.rows.forEach((row) => m.set(row[k], JSON.stringify(Object.fromEntries(r.cols.map((c, i) => [c, row[i]])))));
+      return m;
+    };
+    const before = {};
+    TABLES.forEach((t) => (before[t] = idsOf(t)));
+    const targetBefore = rowsOf(p.table);
+    p.status = 'saving';
+    render();
+    let changed = 0;
+    try {
+      DB.run('PRAGMA foreign_keys=ON;');
+      DB.exec('BEGIN');
+      DB.run(p.sql, p.params);
+      changed = DB.getRowsModified();
+      const deletes = {},
+        upserts = {};
+      TABLES.forEach((t) => {
+        const after = idsOf(t);
+        const gone = [...before[t]].filter((x) => !after.has(x));
+        if (gone.length) deletes[t] = gone;
+      });
+      const targetAfter = rowsOf(p.table);
+      targetAfter.forEach((json, k) => {
+        if (targetBefore.get(k) !== json) (upserts[p.table] = upserts[p.table] || []).push(JSON.parse(json));
+      });
+      await api('/api/data/changes', {
+        method: 'POST',
+        body: {
+          verb: p.verb,
+          table: p.table,
+          summary: p.summary.replace(/\*\*/g, ''),
+          sql: fillSql(p.sql, p.params),
+          deletes,
+          upserts,
+        },
+      });
+      DB.exec('COMMIT');
+      p.status = 'done';
+      p.changed = changed;
+      toast((p.verb === 'delete' ? 'Deleted ' : 'Updated ') + plural(changed, 'row'));
+    } catch (err) {
+      try {
+        DB.exec('ROLLBACK');
+      } catch (e) {}
+      p.status = 'error';
+      p.error = 'The change wasn’t saved: ' + err.message;
+    }
+    save();
+    await refreshAdminData();
+    render();
+  }
+
+  /* ---------- Event handlers that call the API (run before the original handlers) ---------- */
+  document.addEventListener(
+    'click',
+    (e) => {
+      const el = e.target.closest('[data-action]');
+      if (!el || el.disabled) return;
+      const a = el.dataset.action,
+        id = el.dataset.id,
+        val = el.dataset.value;
+      const take = () => {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+      };
+      switch (a) {
+        case 'logout':
+          setTimeout(() => {
+            state.users = [];
+            state.audit = [];
+            if (DB)
+              try {
+                DB.close();
+              } catch (x) {}
+            DB = null;
+          }, 0);
+          break;
+        case 'sso':
+          take();
+          api('/api/auth/sso-accounts?provider=' + encodeURIComponent(val))
+            .then((r) => {
+              state.users = r.accounts.map((x) => Object.assign({ provider: val, status: 'active' }, x));
+              openModal({ type: 'x-sso', provider: val, values: {}, errors: {} });
+            })
+            .catch((err) => toast(err.message, 'error'));
+          break;
+        case 'sso-pick': {
+          take();
+          const u = state.users.find((x) => x.id === id);
+          if (u) ssoLogin(u.provider, u.email);
+          break;
+        }
+        case 'confirm-write':
+          take();
+          confirmWrite(id);
+          break;
+        case 'adm-toggle-user': {
+          take();
+          const u = state.users.find((x) => x.id === id);
+          if (!u) break;
+          api('/api/users/' + id, { method: 'PATCH', body: { status: u.status === 'active' ? 'suspended' : 'active' } })
+            .then(async (r) => {
+              await refreshAdminData();
+              render();
+              toast(r.user.name + (r.user.status === 'active' ? ' activated' : ' suspended'));
+            })
+            .catch((err) => toast(err.message, 'error'));
+          break;
+        }
+        case 'adm-reset-pw': {
+          take();
+          const u = state.users.find((x) => x.id === id);
+          if (!u) break;
+          confirmBox(
+            'Reset password?',
+            '“' + u.name + '” will need to sign in with a temporary password.',
+            'Reset password',
+            false,
+            () =>
+              api('/api/users/' + id + '/reset-password', { method: 'POST' })
+                .then(async (r) => {
+                  await refreshAdminData();
+                  render();
+                  toast('Temporary password for ' + u.email + ': ' + r.temporaryPassword);
+                })
+                .catch((err) => toast(err.message, 'error')),
+          );
+          break;
+        }
+        case 'adm-delete-user': {
+          take();
+          const u = state.users.find((x) => x.id === id);
+          if (!u) break;
+          if (u.id === session.userId) {
+            toast('You can’t delete your own account.', 'error');
+            break;
+          }
+          confirmBox(
+            'Delete user?',
+            '“' +
+              u.name +
+              '” (' +
+              u.email +
+              ') will be deleted. Chats they made in this browser are removed and their agents move to you.',
+            'Delete user',
+            true,
+            () =>
+              api('/api/users/' + id, { method: 'DELETE' })
+                .then(async () => {
+                  state.chats = state.chats.filter((c) => c.ownerId !== id);
+                  state.agents.forEach((ag) => {
+                    if (ag.ownerId === id) ag.ownerId = session.userId;
+                  });
+                  save();
+                  await refreshAdminData();
+                  render();
+                  toast('User deleted');
+                })
+                .catch((err) => toast(err.message, 'error')),
+          );
+          break;
+        }
+        case 'adm-restore-db':
+          take();
+          confirmBox(
+            'Restore sample database?',
+            'Every company, invoice and financial record in MongoDB returns to the original sample data for all users. Changes made through Chat will be lost.',
+            'Restore database',
+            true,
+            () =>
+              api('/api/admin/restore-db', { method: 'POST' })
+                .then(async () => {
+                  await loadSnapshot();
+                  await refreshAdminData();
+                  render();
+                  toast('Sample database restored');
+                })
+                .catch((err) => toast(err.message, 'error')),
+          );
+          break;
+      }
+    },
+    true,
+  );
+
+  document.addEventListener(
+    'change',
+    (e) => {
+      const t = e.target;
+      if (t.dataset.action !== 'adm-policy') return;
+      e.stopImmediatePropagation();
+      const k = t.dataset.value,
+        v = t.checked;
+      api('/api/admin/policy', { method: 'PUT', body: { [k]: v } })
+        .then(async (r) => {
+          state.policy = r.policy;
+          save();
+          await refreshAdminData();
+          render();
+          toast('Permissions updated');
+        })
+        .catch((err) => {
+          t.checked = !v;
+          toast(err.message, 'error');
+        });
+    },
+    true,
+  );
+
+  document.addEventListener(
+    'submit',
+    (e) => {
+      const f = e.target,
+        kind = f.dataset.form;
+      if (!['auth-email', 'auth-pw', 'x-sso-email', 'x-user'].includes(kind)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const L = ui.login;
+
+      if (kind === 'auth-email') {
+        const email = f.elements.email.value.trim();
+        L.email = email;
+        L.errors = {};
+        L.banner = '';
+        if (!email) {
+          L.errors.email = 'Email is required';
+          render();
+          focusInvalid();
+          return;
+        }
+        if (!EMAIL_RE.test(email)) {
+          L.errors.email = 'Enter a valid email address';
+          render();
+          focusInvalid();
+          return;
+        }
+        api('/api/auth/check-email', { method: 'POST', body: { email } })
+          .then((r) => {
+            if (!r.exists) L.errors.email = 'We couldn’t find an account with that email.';
+            else if (r.provider !== 'email')
+              L.errors.email =
+                'This account signs in with ' + cap1(r.provider) + '. Use Continue with ' + cap1(r.provider) + '.';
+            else {
+              L.step = 'password';
+              state.users = [{ id: 'pending', name: r.name, email: r.email, provider: r.provider }];
+            }
+            render();
+            if (L.step === 'password')
+              setTimeout(() => {
+                const p = $('#login-password');
+                if (p) p.focus();
+              }, 0);
+            else focusInvalid();
+          })
+          .catch((err) => {
+            L.banner = err.message;
+            render();
+          });
+        return;
+      }
+
+      if (kind === 'auth-pw') {
+        if (L.loading || L.lockUntil > now()) return;
+        const pw = f.elements.password.value;
+        L.remember = f.elements.remember.checked;
+        L.errors = {};
+        L.banner = '';
+        if (!pw) {
+          L.errors.password = 'Password is required';
+          render();
+          focusInvalid();
+          return;
+        }
+        L.loading = true;
+        render();
+        api('/api/auth/login', { method: 'POST', body: { email: L.email, password: pw } })
+          .then((r) => {
+            L.loading = false;
+            finishLogin(r, 'Email');
+          })
+          .catch((err) => {
+            L.loading = false;
+            if (err.code === 'locked') L.lockUntil = now() + (err.data.retryAfter || 30) * 1000;
+            else if (err.code === 'invalid_credentials') {
+              const left = err.data.remaining;
+              L.banner =
+                'Incorrect password.' +
+                (left != null && left <= 2 ? ' ' + plural(left, 'attempt') + ' left before a 30-second lockout.' : '');
+            } else L.banner = err.message;
+            render();
+            const pp = $('#login-password');
+            if (pp) pp.focus();
+          });
+        return;
+      }
+
+      if (kind === 'x-sso-email') {
+        const m = ui.modal;
+        const em = f.elements.email.value.trim();
+        m.values = { email: em };
+        m.errors = {};
+        m.banner = '';
+        if (!em) m.errors.email = 'Email is required';
+        else if (!EMAIL_RE.test(em)) m.errors.email = 'Enter a valid email address';
+        if (Object.keys(m.errors).length) {
+          renderModal();
+          return;
+        }
+        ssoLogin(m.provider, em);
+        return;
+      }
+
+      if (kind === 'x-user') {
+        const m = ui.modal,
+          id = f.dataset.id;
+        const body = {
+          name: f.elements.name.value.trim(),
+          email: f.elements.email.value.trim(),
+          role: f.elements.role.value,
+        };
+        if (!id) {
+          body.provider = f.elements.provider.value;
+          body.password = f.elements.password ? f.elements.password.value : '';
+        }
+        const req = id
+          ? api('/api/users/' + id, { method: 'PATCH', body: { name: body.name, role: body.role } })
+          : api('/api/users', { method: 'POST', body });
+        req
+          .then(async () => {
+            closeModal();
+            await refreshAdminData();
+            render();
+            toast(id ? 'User updated' : 'User added');
+          })
+          .catch((err) => {
+            if (err.code === 'validation' && err.data.fields) {
+              m.values = Object.assign({}, m.values, body);
+              m.errors = err.data.fields;
+              renderModal();
+            } else toast(err.message, 'error');
+          });
+      }
+    },
+    true,
+  );
+
+  // Fresh data when opening the admin console or coming back to the tab.
+  window.addEventListener('hashchange', () => {
+    if (/^#admin/.test(location.hash) && isAdmin()) {
+      const jobs = [refreshAdminData()];
+      if (location.hash === '#admin-database') jobs.push(loadSnapshot().catch(() => {}));
+      Promise.all(jobs).then(() => {
+        if (route.name === 'admin') render();
+      });
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && session && session.token && SQL && !ui.gen) {
+      loadSnapshot()
+        .then(() => {
+          if (route.name === 'admin') render();
+        })
+        .catch(() => {});
+    }
+  });
+
+  /* =================== Init =================== */
+  if (isFresh) {
+    seedChats();
+    save();
+  }
+  render();
+  boot();
+})();

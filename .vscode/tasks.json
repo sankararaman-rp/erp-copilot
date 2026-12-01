@@ -1,0 +1,9 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    { "label": "npm: dev", "type": "npm", "script": "dev", "isBackground": true, "problemMatcher": [] },
+    { "label": "npm: seed", "type": "npm", "script": "seed", "problemMatcher": [] },
+    { "label": "npm: test", "type": "npm", "script": "test", "group": "test", "problemMatcher": [] },
+    { "label": "docker: compose up", "type": "shell", "command": "docker compose up --build", "problemMatcher": [] }
+  ]
+}

@@ -1,0 +1,21 @@
+# Runs MongoDB and the app together: docker compose up --build
+services:
+  mongo:
+    image: mongo:7
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo-data:/data/db
+  app:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      MONGODB_URI: mongodb://mongo:27017
+      MONGODB_DB: erp_copilot
+      JWT_SECRET: ${JWT_SECRET:-please-change-this-secret}
+      DEMO_SSO: "true"
+    depends_on:
+      - mongo
+volumes:
+  mongo-data:
