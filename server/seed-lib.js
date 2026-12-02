@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const initSqlJs = require('sql.js');
 const bcrypt = require('bcryptjs');
-const { PK } = require('./erp');
+const { PK, LEGACY_TABLES, ERP_SCHEMA_VERSION } = require('./erp');
 const { DEFAULT_POLICY } = require('./policy');
 
 const SQL_FILE = path.join(__dirname, '..', 'data', 'erp_copilot_mysql.sql');
@@ -74,19 +74,42 @@ async function ensureCollectionIndexes(collection, table, columns) {
   );
   if (Object.keys(uniqueFields).length) await collection.createIndex(uniqueFields, { unique: true });
   if (table !== 'companies' && table !== 'fx_rates') await collection.createIndex({ company_id: 1 });
+  // Look-ups used when validating links and cascading deletes.
+  for (const column of ['partner_id', 'document_id', 'account_id', 'currency']) {
+    if (column !== primaryKey && columns.some((c) => c.name === column)) await collection.createIndex({ [column]: 1 });
+  }
+}
+
+// Ignores "namespace not found" when a collection doesn't exist yet.
+async function quietly(promise) {
+  try {
+    await promise;
+  } catch (error) {
+    if (error && error.codeName !== 'NamespaceNotFound' && error.code !== 26) throw error;
+  }
 }
 
 async function seedErpData(db) {
   const data = await readSqlData();
   const metadata = await getTableMetadata();
   const counts = {};
+  for (const table of LEGACY_TABLES) {
+    const col = db.collection(table);
+    if (typeof col.drop === 'function') await quietly(col.drop());
+    else await col.deleteMany({});
+  }
   for (const [table, docs] of Object.entries(data)) {
     const col = db.collection(table);
     await col.deleteMany({});
+    // Columns change between schema versions, so rebuild the unique indexes from scratch.
+    if (typeof col.dropIndexes === 'function') await quietly(col.dropIndexes());
     if (docs.length) await col.insertMany(docs);
     await ensureCollectionIndexes(col, table, metadata[table].columns);
     counts[table] = docs.length;
   }
+  await db
+    .collection('settings')
+    .updateOne({ _id: 'erp_schema' }, { $set: { version: ERP_SCHEMA_VERSION } }, { upsert: true });
   return counts;
 }
 
@@ -154,8 +177,14 @@ async function seedPolicy(db, { reset = false } = {}) {
 
 // Called on server start: seeds only what is missing.
 async function ensureSeed(db) {
-  if ((await db.collection('companies').countDocuments({})) === 0) {
-    console.log('[seed] Loading sample ERP data…');
+  const schema = await db.collection('settings').findOne({ _id: 'erp_schema' });
+  const empty = (await db.collection('companies').countDocuments({})) === 0;
+  if (empty || !schema || schema.version !== ERP_SCHEMA_VERSION) {
+    console.log(
+      empty
+        ? '[seed] Loading sample ERP data…'
+        : `[seed] ERP schema changed (v${(schema && schema.version) || 1} → v${ERP_SCHEMA_VERSION}); reloading sample ERP data…`,
+    );
     console.log('[seed]', await seedErpData(db));
   }
   await ensureErpIndexes(db);

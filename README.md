@@ -1,7 +1,7 @@
 # ERP Consultant Copilot
 
 A chat app for ERP consultants with client agents, a role-based admin console and an ERP
-database (30 companies, 13 collections, ~4,000 records) stored in **MongoDB**.
+database (30 companies, 11 linked collections, ~4,000 records) stored in **MongoDB**.
 
 - **Backend:** Node.js + Express, MongoDB driver, JWT sign-in, bcrypt password hashes
 - **Frontend:** plain HTML/CSS/JavaScript in `public/` (no build step)
@@ -63,6 +63,26 @@ npm run dev                 # http://localhost:3000
 The server imports the sample ERP rows automatically when the MongoDB `companies`
 collection is empty. `npm run seed` reimports the SQL sample data and **replaces all
 existing ERP collection rows**; use it only when you intend to reset that data.
+When `ERP_SCHEMA_VERSION` in `server/erp.js` changes, the server reloads the sample ERP data
+once on start (records added through the admin console are replaced).
+
+### ERP data model
+
+| Collection | Holds | Links to |
+|---|---|---|
+| `companies` | Client companies whose ERP is being migrated | `currency` → `fx_rates` |
+| `erp_modules`, `items`, `budgets` | Per-company modules, items, budgets | `company_id` → `companies` |
+| `chart_of_accounts` | GL accounts | `company_id` → `companies` |
+| `partners` | The company's customers (`partner_type = 'Customer'`) and vendors (`'Vendor'`) | `company_id` → `companies` |
+| `documents` | Invoices (`doc_type = 'Invoice'`, AR) and bills (`'Bill'`, AP) | `partner_id` → `partners` |
+| `payments` | Money received or paid | `document_id` → `documents` |
+| `journal_entries` | GL postings | `account_id` → `chart_of_accounts` |
+| `financial_statements` | Yearly P&L and balance sheet | `company_id` → `companies`, `currency` → `fx_rates` |
+| `fx_rates` | Currency to USD rates | — |
+
+A company is the consultant's client; its customers and vendors are business partners of that
+company. Invoices must link to a customer and bills to a vendor of the same company.
+An exchange rate that companies or statements still use can't be deleted.
 
 In VS Code you can also press **F5** and pick **Start server**, or run tasks from
 **Terminal › Run Task**. With Docker only: `docker compose up --build`.

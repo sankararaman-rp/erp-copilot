@@ -12,6 +12,29 @@ const { ah } = require('../util');
 
 const MAX_OPS = 10000;
 
+// Allowed values for the type columns of the merged collections.
+const TYPE_VALUES = {
+  partners: { partner_type: ['Customer', 'Vendor'] },
+  documents: { doc_type: ['Invoice', 'Bill'] },
+};
+const PARTNER_FOR_DOCUMENT = { Invoice: 'Customer', Bill: 'Vendor' };
+
+// Records in other collections that reference `record` without ON DELETE CASCADE
+// (e.g. companies.currency -> fx_rates). Deleting the record would leave them dangling.
+async function findBlockingReferences(db, metadata, table, record) {
+  const blocking = {};
+  for (const [childTable, childMetadata] of Object.entries(metadata)) {
+    for (const foreignKey of childMetadata.foreignKeys) {
+      if (foreignKey.table !== table || foreignKey.onDelete === 'CASCADE') continue;
+      const count = await db
+        .collection(childTable)
+        .countDocuments({ [foreignKey.column]: record[foreignKey.targetColumn] });
+      if (count) blocking[childTable] = (blocking[childTable] || 0) + count;
+    }
+  }
+  return blocking;
+}
+
 async function collectCascadeRecords(db, metadata, table, records, collected) {
   const tableRecords = collected[table] || (collected[table] = new Map());
   const primaryKey = PK[table];
@@ -132,6 +155,16 @@ router.post(
       if (!Object.prototype.hasOwnProperty.call(fields, column.name)) fields[column.name] = null;
     }
 
+    for (const [name, allowed] of Object.entries(TYPE_VALUES[table] || {})) {
+      if (fields[name] != null && !allowed.includes(fields[name])) {
+        return res.status(400).json({
+          error: 'validation',
+          message: `Field “${name}” must be one of: ${allowed.join(', ')}.`,
+          fields: { [name]: `Use ${allowed.join(' or ')}` },
+        });
+      }
+    }
+
     const db = getDb();
     for (const foreignKey of metadata.foreignKeys) {
       const value = fields[foreignKey.column];
@@ -146,6 +179,17 @@ router.post(
           message: `The selected ${foreignKey.column.replace(/_/g, ' ')} is not available for this company.`,
           fields: { [foreignKey.column]: 'Choose a record for this company' },
         });
+      }
+      // An invoice must belong to a customer and a bill to a vendor.
+      if (table === 'documents' && foreignKey.table === 'partners' && referenced) {
+        const expected = PARTNER_FOR_DOCUMENT[fields.doc_type];
+        if (expected && referenced.partner_type !== expected) {
+          return res.status(400).json({
+            error: 'validation',
+            message: `${fields.doc_type === 'Invoice' ? 'An invoice' : 'A bill'} must be linked to a ${expected.toLowerCase()}.`,
+            fields: { partner_id: `Choose a ${expected.toLowerCase()}` },
+          });
+        }
       }
     }
 
@@ -200,6 +244,16 @@ router.delete(
     const record = await db.collection(table).findOne({ [PK[table]]: id });
     if (!record) {
       return res.status(404).json({ error: 'not_found', message: 'ERP record not found.' });
+    }
+    const blocking = await findBlockingReferences(db, metadata, table, record);
+    if (Object.keys(blocking).length) {
+      const detail = Object.entries(blocking)
+        .map(([name, count]) => `${count} ${name.replace(/_/g, ' ')}`)
+        .join(', ');
+      return res.status(409).json({
+        error: 'in_use',
+        message: `${id} can’t be deleted because it is still used by ${detail}.`,
+      });
     }
     const deleted = {};
     const collected = {};

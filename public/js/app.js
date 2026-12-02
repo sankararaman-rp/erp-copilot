@@ -6643,11 +6643,9 @@ Email,Email,Lowercase and validate format`,
     'companies',
     'erp_modules',
     'chart_of_accounts',
-    'customers',
-    'vendors',
+    'partners',
     'items',
-    'invoices',
-    'bills',
+    'documents',
     'payments',
     'journal_entries',
     'financial_statements',
@@ -6877,10 +6875,11 @@ Email,Email,Lowercase and validate format`,
         text: 'App users aren’t stored in the company database. Manage them in **Admin console › Users**.',
       };
     const map = {
-      INV: ['invoices', 'invoice_id'],
-      BILL: ['bills', 'bill_id'],
-      CUS: ['customers', 'customer_id'],
-      VEN: ['vendors', 'vendor_id'],
+      INV: ['documents', 'document_id'],
+      BILL: ['documents', 'document_id'],
+      CUS: ['partners', 'partner_id'],
+      VEN: ['partners', 'partner_id'],
+      ACC: ['chart_of_accounts', 'account_id'],
       ITM: ['items', 'item_id'],
       PAY: ['payments', 'payment_id'],
       JE: ['journal_entries', 'je_id'],
@@ -6888,16 +6887,27 @@ Email,Email,Lowercase and validate format`,
       BUD: ['budgets', 'budget_id'],
       FS: ['financial_statements', 'fs_id'],
     };
-    const idm = t.match(/\b(INV|BILL|CUS|VEN|ITM|PAY|JE|MOD|BUD|FS)-\d+\b/i);
+    const idm = t.match(/\b(INV|BILL|CUS|VEN|ACC-C\d{3}|ITM|PAY|JE|MOD|BUD|FS)-\d+\b/i);
     if (idm) {
-      const [tb, col] = map[idm[1].toUpperCase()];
+      const [tb, col] = map[idm[1].toUpperCase().replace(/^ACC-.*/, 'ACC')];
       const id = idm[0].toUpperCase();
       const row = dbq('SELECT * FROM ' + tb + ' WHERE ' + col + ' = ?', [id]);
       if (!row.rows.length)
         return { kind: 'db', text: 'I couldn’t find **' + id + '** in ' + tb + '. Nothing was deleted.' };
       const rel = [];
-      if (tb === 'customers') rel.push(['invoices', dbq1('SELECT COUNT(*) FROM invoices WHERE customer_id = ?', [id])]);
-      if (tb === 'vendors') rel.push(['bills', dbq1('SELECT COUNT(*) FROM bills WHERE vendor_id = ?', [id])]);
+      if (tb === 'partners') {
+        rel.push(['documents', dbq1('SELECT COUNT(*) FROM documents WHERE partner_id = ?', [id])]);
+        rel.push([
+          'payments',
+          dbq1(
+            'SELECT COUNT(*) FROM payments p JOIN documents d ON d.document_id = p.document_id WHERE d.partner_id = ?',
+            [id],
+          ),
+        ]);
+      }
+      if (tb === 'documents') rel.push(['payments', dbq1('SELECT COUNT(*) FROM payments WHERE document_id = ?', [id])]);
+      if (tb === 'chart_of_accounts')
+        rel.push(['journal_entries', dbq1('SELECT COUNT(*) FROM journal_entries WHERE account_id = ?', [id])]);
       return pending(
         'delete',
         tb,
@@ -6912,10 +6922,11 @@ Email,Email,Lowercase and validate format`,
     const co = findCompany(low);
     const sm = low.match(/\b(partially paid|pending approval|paid|overdue|open|approved)\s+(invoices|bills)\b/);
     if (sm) {
-      const tb = sm[2],
+      const tb = 'documents',
+        noun = sm[2].slice(0, -1),
         st = sm[1].replace(/\b\w/g, (c) => c.toUpperCase());
-      const params = [st];
-      let sql = 'DELETE FROM ' + tb + ' WHERE status = ?';
+      const params = [cap1(noun), st];
+      let sql = 'DELETE FROM documents WHERE doc_type = ? AND status = ?';
       if (co) {
         sql += ' AND company_id = ?';
         params.push(co[0]);
@@ -6929,10 +6940,7 @@ Email,Email,Lowercase and validate format`,
         sql,
         params,
         n,
-        'Delete ' +
-          plural(n, sm[1] + ' ' + tb.slice(0, -1)) +
-          (co ? ' for **' + co[1] + '**' : ' across all companies') +
-          '.',
+        'Delete ' + plural(n, sm[1] + ' ' + noun) + (co ? ' for **' + co[1] + '**' : ' across all companies') + '.',
       );
     }
     if (co) {
@@ -6965,8 +6973,8 @@ Email,Email,Lowercase and validate format`,
     if (m) {
       const id = m[1].toUpperCase(),
         S = cap1(m[2].toLowerCase());
-      const tb = id.indexOf('INV') === 0 ? 'invoices' : 'bills',
-        col = tb === 'invoices' ? 'invoice_id' : 'bill_id';
+      const tb = 'documents',
+        col = 'document_id';
       if (!dbq1('SELECT COUNT(*) FROM ' + tb + ' WHERE ' + col + ' = ?', [id]))
         return { kind: 'db', text: 'I couldn’t find **' + id + '**. Nothing was changed.' };
       return pending(
@@ -6982,12 +6990,12 @@ Email,Email,Lowercase and validate format`,
     if (m) {
       const id = m[1].toUpperCase(),
         v = +m[2].replace(/,/g, '');
-      if (!dbq1('SELECT COUNT(*) FROM customers WHERE customer_id = ?', [id]))
+      if (!dbq1("SELECT COUNT(*) FROM partners WHERE partner_id = ? AND partner_type = 'Customer'", [id]))
         return { kind: 'db', text: 'I couldn’t find **' + id + '**. Nothing was changed.' };
       return pending(
         'update',
-        'customers',
-        'UPDATE customers SET credit_limit = ? WHERE customer_id = ?',
+        'partners',
+        'UPDATE partners SET credit_limit = ? WHERE partner_id = ?',
         [v, id],
         1,
         'Set the credit limit of **' + id + '** to ' + v.toLocaleString('en-US') + '.',
@@ -6997,6 +7005,17 @@ Email,Email,Lowercase and validate format`,
       kind: 'db',
       text: 'I can mark invoices or bills (“mark INV-10005 as paid”) and change customer credit limits (“update credit limit of CUS-0003 to 50000”). For other changes use **/sql UPDATE …**.',
     };
+  }
+  // Customers/vendors live in partners and invoices/bills in documents, told apart by a type column.
+  // Returns [table, extra WHERE clause on alias x] for a chat entity.
+  function entitySource(entity) {
+    const typed = {
+      invoices: ['documents', "x.doc_type = 'Invoice'"],
+      bills: ['documents', "x.doc_type = 'Bill'"],
+      customers: ['partners', "x.partner_type = 'Customer'"],
+      vendors: ['partners', "x.partner_type = 'Vendor'"],
+    }[entity];
+    return typed ? [typed[0], ' AND ' + typed[1]] : [entity, ''];
   }
   function readIntent(low) {
     const co = findCompany(low);
@@ -7020,6 +7039,8 @@ Email,Email,Lowercase and validate format`,
       ['payment', 'payments'],
       ['module', 'erp_modules'],
       ['budget', 'budgets'],
+      ['partner', 'partners'],
+      ['document', 'documents'],
       ['compan', 'companies'],
     ].find((e) => new RegExp('\\b' + e[0]).test(low));
     const metric = [
@@ -7060,22 +7081,24 @@ Email,Email,Lowercase and validate format`,
         nm2 = co[1];
       if (/how many|count|number of/.test(low) && ent && ent[1] !== 'companies') {
         const [w, p] = stWhere();
-        const c = dbq1(
-          'SELECT COUNT(*) FROM ' +
-            ent[1] +
-            ' x WHERE company_id = ?' +
-            (ent[1] === 'invoices' || ent[1] === 'bills' ? w : ''),
-          [cid].concat(ent[1] === 'invoices' || ent[1] === 'bills' ? p : []),
-        );
+        const [tb, tw] = entitySource(ent[1]);
+        const isDoc = ent[1] === 'invoices' || ent[1] === 'bills';
+        const countSql = 'SELECT COUNT(*) FROM ' + tb + ' x WHERE x.company_id = ?' + tw + (isDoc ? w : '');
+        const countParams = [cid].concat(isDoc ? p : []);
+        const c = dbq1(countSql, countParams);
         return {
           kind: 'db',
           text: '**' + nm2 + '** has **' + c + '** ' + (stM ? stM[1] + ' ' : '') + ent[1].replace(/_/g, ' ') + '.',
-          sql: fillSql('SELECT COUNT(*) FROM ' + ent[1] + ' WHERE company_id = ?', [cid]),
+          sql: fillSql(countSql, countParams),
         };
       }
       if (ent && ent[1] === 'invoices') {
         const [w, p] = stWhere();
-        const tot = dbq1('SELECT SUM(total) FROM invoices x WHERE company_id = ?' + w, [cid].concat(p)) || 0;
+        const tot =
+          dbq1(
+            "SELECT SUM(total) FROM documents x WHERE x.company_id = ? AND x.doc_type = 'Invoice'" + w,
+            [cid].concat(p),
+          ) || 0;
         return R(
           (stM ? cap1(stM[1]) + ' i' : 'I') +
             'nvoices for **' +
@@ -7085,7 +7108,7 @@ Email,Email,Lowercase and validate format`,
             '** (' +
             dbq1('SELECT currency FROM companies WHERE company_id = ?', [cid]) +
             '):',
-          'SELECT x.invoice_id, c.name AS customer, x.invoice_date, x.due_date, x.total, x.status FROM invoices x JOIN customers c ON c.customer_id = x.customer_id WHERE x.company_id = ?' +
+          "SELECT x.document_id AS invoice_id, c.name AS customer, x.doc_date AS invoice_date, x.due_date, x.total, x.status FROM documents x JOIN partners c ON c.partner_id = x.partner_id WHERE x.company_id = ? AND x.doc_type = 'Invoice'" +
             w +
             ' ORDER BY x.due_date DESC',
           [cid].concat(p),
@@ -7095,7 +7118,7 @@ Email,Email,Lowercase and validate format`,
         const [w, p] = stWhere();
         return R(
           (stM ? cap1(stM[1]) + ' b' : 'B') + 'ills for **' + nm2 + '**:',
-          'SELECT x.bill_id, v.name AS vendor, x.bill_date, x.due_date, x.total, x.status, x.approver FROM bills x JOIN vendors v ON v.vendor_id = x.vendor_id WHERE x.company_id = ?' +
+          "SELECT x.document_id AS bill_id, v.name AS vendor, x.doc_date AS bill_date, x.due_date, x.total, x.status, x.approver FROM documents x JOIN partners v ON v.partner_id = x.partner_id WHERE x.company_id = ? AND x.doc_type = 'Bill'" +
             w +
             ' ORDER BY x.due_date DESC',
           [cid].concat(p),
@@ -7139,16 +7162,21 @@ Email,Email,Lowercase and validate format`,
       }
       const simple = {
         customers:
-          'SELECT customer_id, name, country, credit_limit, payment_terms, status FROM customers WHERE company_id = ?',
-        vendors: 'SELECT vendor_id, name, category, payment_terms, tax_id, status FROM vendors WHERE company_id = ?',
+          "SELECT partner_id AS customer_id, name, country, credit_limit, payment_terms, status FROM partners WHERE company_id = ? AND partner_type = 'Customer'",
+        vendors:
+          "SELECT partner_id AS vendor_id, name, category, payment_terms, tax_id, status FROM partners WHERE company_id = ? AND partner_type = 'Vendor'",
+        partners:
+          'SELECT partner_id, partner_type, name, country, payment_terms, status FROM partners WHERE company_id = ? ORDER BY partner_type, partner_id',
+        documents:
+          'SELECT x.document_id, x.doc_type, p.name AS partner, x.doc_date, x.due_date, x.total, x.status FROM documents x JOIN partners p ON p.partner_id = x.partner_id WHERE x.company_id = ? ORDER BY x.doc_date DESC',
         items:
           'SELECT item_id, sku, name, item_type, unit_price, unit_cost, qty_on_hand FROM items WHERE company_id = ?',
         chart_of_accounts:
           'SELECT account_number, account_name, account_type, is_active FROM chart_of_accounts WHERE company_id = ? ORDER BY account_number',
         journal_entries:
-          'SELECT je_id, je_date, account_number, memo, debit, credit FROM journal_entries WHERE company_id = ? ORDER BY je_date DESC',
+          'SELECT j.je_id, j.je_date, a.account_number, a.account_name, j.memo, j.debit, j.credit FROM journal_entries j JOIN chart_of_accounts a ON a.account_id = j.account_id WHERE j.company_id = ? ORDER BY j.je_date DESC',
         payments:
-          'SELECT payment_id, direction, reference_id, payment_date, amount, method FROM payments WHERE company_id = ? ORDER BY payment_date DESC',
+          "SELECT p.payment_id, CASE d.doc_type WHEN 'Invoice' THEN 'Inbound' ELSE 'Outbound' END AS direction, p.document_id, pt.name AS partner, p.payment_date, p.amount, p.method FROM payments p JOIN documents d ON d.document_id = p.document_id JOIN partners pt ON pt.partner_id = d.partner_id WHERE p.company_id = ? ORDER BY p.payment_date DESC",
         erp_modules:
           'SELECT module_id, module_name, status, licenses, go_live_date FROM erp_modules WHERE company_id = ?',
         budgets:
@@ -7237,9 +7265,8 @@ Email,Email,Lowercase and validate format`,
         cap1(stM[1]) + ' ' + tb + ' by company:',
         'SELECT c.name, c.currency, COUNT(*) AS ' +
           tb +
-          ', ROUND(SUM(x.total), 2) AS total FROM ' +
-          tb +
-          ' x JOIN companies c ON c.company_id = x.company_id WHERE 1 = 1' +
+          ', ROUND(SUM(x.total), 2) AS total FROM documents x JOIN companies c ON c.company_id = x.company_id WHERE 1 = 1' +
+          entitySource(tb)[1] +
           w +
           ' GROUP BY c.company_id ORDER BY COUNT(*) DESC',
         p,
@@ -7336,19 +7363,27 @@ Email,Email,Lowercase and validate format`,
       );
     }
     if (ent && /how many|count|number of/.test(low)) {
-      const c = dbq1('SELECT COUNT(*) FROM ' + ent[1]);
+      const [tb, tw] = entitySource(ent[1]);
+      const countSql = 'SELECT COUNT(*) FROM ' + tb + ' x' + (tw ? ' WHERE' + tw.replace(/^ AND/, '') : '');
+      const c = dbq1(countSql);
       return {
         kind: 'db',
         text: 'There are **' + c + '** ' + ent[1].replace(/_/g, ' ') + ' in the database.',
-        sql: 'SELECT COUNT(*) FROM ' + ent[1],
+        sql: countSql,
       };
     }
-    if (ent && /\b(list|show|all|which|recent|latest)\b/.test(low) && ent[1] !== 'companies')
+    if (ent && /\b(list|show|all|which|recent|latest)\b/.test(low) && ent[1] !== 'companies') {
+      const [tb, tw] = entitySource(ent[1]);
       return R(
         'Latest ' + ent[1].replace(/_/g, ' ') + ' across companies:',
-        'SELECT x.*, c.name AS company FROM ' + ent[1] + ' x JOIN companies c ON c.company_id = x.company_id LIMIT 25',
+        'SELECT x.*, c.name AS company FROM ' +
+          tb +
+          ' x JOIN companies c ON c.company_id = x.company_id WHERE 1 = 1' +
+          tw +
+          ' LIMIT 25',
         [],
       );
+    }
     return null;
   }
   function dbAnswer(text) {
@@ -7410,7 +7445,7 @@ Email,Email,Lowercase and validate format`,
       const r = await caps.sample.json(
         'Translate the question into ONE SQLite query for this ERP database.\nSchema:\n' +
           schemaText() +
-          '\nNotes: amounts are in each company’s currency; multiply by fx_rates.usd_rate (join on currency) when comparing companies. Use SELECT with LIMIT 50 unless the user explicitly asks to delete, update or insert data. Return JSON {"sql": string or null, "note": one short sentence describing the result}. Return {"sql": null} if the question is not about this data.\nQuestion: ' +
+          "\nNotes: partners holds customers (partner_type = 'Customer') and vendors (partner_type = 'Vendor'); documents holds invoices (doc_type = 'Invoice') and bills (doc_type = 'Bill') linked by partner_id; payments link to documents by document_id; journal_entries link to chart_of_accounts by account_id. Amounts are in each company’s currency; multiply by fx_rates.usd_rate (join on currency) when comparing companies. Use SELECT with LIMIT 50 unless the user explicitly asks to delete, update or insert data. Return JSON {\"sql\": string or null, \"note\": one short sentence describing the result}. Return {\"sql\": null} if the question is not about this data.\nQuestion: " +
           text,
         { modelTier: liveTier(), cache: false, signal: ctl.signal },
       );
@@ -8139,16 +8174,41 @@ Email,Email,Lowercase and validate format`,
     companies: 'Companies',
     erp_modules: 'ERP Modules',
     chart_of_accounts: 'Chart of Accounts',
-    customers: 'Customers',
-    vendors: 'Vendors',
+    partners: 'Business Partners',
     items: 'Items',
-    invoices: 'Invoices',
-    bills: 'Bills',
+    documents: 'Invoices & Bills',
     payments: 'Payments',
     journal_entries: 'Journal Entries',
     financial_statements: 'Financial Statements',
     budgets: 'Budgets',
     fx_rates: 'Exchange Rates',
+  };
+  const ERP_DATA_SINGULAR = {
+    companies: 'company',
+    erp_modules: 'ERP module',
+    chart_of_accounts: 'account',
+    partners: 'business partner',
+    items: 'item',
+    documents: 'invoice or bill',
+    payments: 'payment',
+    journal_entries: 'journal entry',
+    financial_statements: 'financial statement',
+    budgets: 'budget',
+    fx_rates: 'exchange rate',
+  };
+  // How each collection links to the others; shown on the collection cards.
+  const ERP_DATA_NOTES = {
+    companies: 'Client companies · currency → Exchange Rates',
+    erp_modules: 'Linked to Companies',
+    chart_of_accounts: 'Linked to Companies',
+    partners: 'Customers and vendors · linked to Companies',
+    items: 'Linked to Companies',
+    documents: 'Invoices (AR) and bills (AP) · linked to Business Partners',
+    payments: 'Linked to Invoices & Bills',
+    journal_entries: 'Linked to Chart of Accounts',
+    financial_statements: 'Linked to Companies and Exchange Rates',
+    budgets: 'Linked to Companies',
+    fx_rates: 'Global reference data',
   };
   function roleMatrix() {
     const y = '<span class="ok">✓</span>',
@@ -8208,7 +8268,7 @@ Email,Email,Lowercase and validate format`,
       }
     }
 
-    if (!A.company && A.table === 'companies') {
+    if (!A.company && A.table === 'companies' && !A.allCompanies) {
       const companies = dbq(
         'SELECT company_id,name,industry,country,city,currency,implementation_status FROM companies ORDER BY name',
       );
@@ -8235,23 +8295,21 @@ Email,Email,Lowercase and validate format`,
           )
           .join('') +
         '</div><div class="erp-section-heading"><div><h2>ERP data collections</h2><p class="card-sub">Browse records by type across all companies.</p></div></div><div class="erp-collection-grid" data-testid="adm-collection-cards">' +
-        TABLES.filter((table) => table !== 'companies')
-          .map((table) => {
-            const count = dbq1('SELECT COUNT(*) FROM ' + table);
-            const subtitle = table === 'fx_rates' ? 'Global reference data' : 'Records across all companies';
-            return (
-              '<button class="card erp-collection-card" data-action="adm-global-table" data-value="' +
-              table +
-              '" data-testid="adm-collection-card"><span><strong>' +
-              esc(ERP_DATA_LABELS[table]) +
-              '</strong><span class="badge">' +
-              count +
-              '</span></span><small>' +
-              subtitle +
-              '</small></button>'
-            );
-          })
-          .join('') +
+        TABLES.map((table) => {
+          const count = dbq1('SELECT COUNT(*) FROM ' + table);
+          const subtitle = ERP_DATA_NOTES[table] || 'Records across all companies';
+          return (
+            '<button class="card erp-collection-card" data-action="adm-global-table" data-value="' +
+            table +
+            '" data-testid="adm-collection-card"><span><strong>' +
+            esc(ERP_DATA_LABELS[table]) +
+            '</strong><span class="badge">' +
+            count +
+            '</span></span><small>' +
+            subtitle +
+            '</small></button>'
+          );
+        }).join('') +
         '</div>'
       );
     }
@@ -8301,7 +8359,7 @@ Email,Email,Lowercase and validate format`,
               table === 'fx_rates'
                 ? dbq1('SELECT COUNT(*) FROM fx_rates')
                 : dbq1('SELECT COUNT(*) FROM ' + table + ' WHERE company_id = ?', [A.company]);
-            const subtitle = table === 'fx_rates' ? 'Global reference data' : 'View company records';
+            const subtitle = ERP_DATA_NOTES[table] || 'View company records';
             return (
               '<button class="card erp-collection-card" data-action="adm-company-table" data-value="' +
               table +
@@ -8406,9 +8464,11 @@ Email,Email,Lowercase and validate format`,
     if (tab === 'dashboard') {
       title = 'Dashboard';
       const overdueInvoices = DB
-        ? dbq1("SELECT COUNT(*) FROM invoices WHERE LOWER(COALESCE(status, '')) = 'overdue'")
+        ? dbq1("SELECT COUNT(*) FROM documents WHERE doc_type = 'Invoice' AND LOWER(COALESCE(status, '')) = 'overdue'")
         : 0;
-      const overdueBills = DB ? dbq1("SELECT COUNT(*) FROM bills WHERE LOWER(COALESCE(status, '')) = 'overdue'") : 0;
+      const overdueBills = DB
+        ? dbq1("SELECT COUNT(*) FROM documents WHERE doc_type = 'Bill' AND LOWER(COALESCE(status, '')) = 'overdue'")
+        : 0;
       const lossMakingCompanies = DB
         ? dbq1('SELECT COUNT(DISTINCT company_id) FROM financial_statements WHERE net_income < 0')
         : 0;
@@ -8900,7 +8960,7 @@ Email,Email,Lowercase and validate format`,
         '<form data-form="x-erp-record" data-table="' +
         table +
         '" novalidate>' +
-        mHead('Add ' + (ERP_DATA_LABELS[table] || table).replace(/s$/, '').toLowerCase()) +
+        mHead('Add ' + (ERP_DATA_SINGULAR[table] || table)) +
         '<div class="modal-body erp-record-form">' +
         '<p class="card-sub">This record will be saved to MongoDB.</p>' +
         (m.banner ? '<div class="banner" role="alert">' + esc(m.banner) + '</div>' : '') +
@@ -9093,6 +9153,7 @@ Email,Email,Lowercase and validate format`,
       }
       case 'adm-company':
         ui.adm.company = id;
+        ui.adm.allCompanies = false;
         ui.adm.table = 'companies';
         ui.adm.page = 0;
         ui.adm.dq = '';
@@ -9102,6 +9163,7 @@ Email,Email,Lowercase and validate format`,
         if (ui.adm.company && ui.adm.table !== 'companies') ui.adm.table = 'companies';
         else {
           ui.adm.company = null;
+          ui.adm.allCompanies = false;
           ui.adm.table = 'companies';
         }
         ui.adm.page = 0;
@@ -9116,6 +9178,7 @@ Email,Email,Lowercase and validate format`,
         break;
       case 'adm-global-table':
         ui.adm.company = null;
+        ui.adm.allCompanies = val === 'companies';
         ui.adm.table = val;
         ui.adm.page = 0;
         ui.adm.dq = '';
@@ -10057,164 +10120,236 @@ Email,Email,Lowercase and validate format`,
   });
 
   /* =================== Self-service sign-up =================== */
-// Adds "Create an account" to the sign-in page. New accounts are saved in MongoDB with the User role.
-const baseViewLogin = viewLogin;
-viewLogin = function () {
-  const L = ui.login;
-  if (L.step === 'signup') return viewSignup();
-  if (L.step === 'oauth-signup') return viewOAuthSignup();
-  let html = baseViewLogin();
-  if ((L.step || 'email') === 'email') {
-    html = html.replace(
-      '<button class="auth-ghost"',
-      '<p class="auth-switch" data-testid="signup-prompt">New here? <button type="button" class="link-btn" data-action="show-signup" data-testid="link-create-account">Create an account</button></p><button class="auth-ghost"',
+  // Adds "Create an account" to the sign-in page. New accounts are saved in MongoDB with the User role.
+  const baseViewLogin = viewLogin;
+  viewLogin = function () {
+    const L = ui.login;
+    if (L.step === 'signup') return viewSignup();
+    if (L.step === 'oauth-signup') return viewOAuthSignup();
+    let html = baseViewLogin();
+    if ((L.step || 'email') === 'email') {
+      html = html.replace(
+        '<button class="auth-ghost"',
+        '<p class="auth-switch" data-testid="signup-prompt">New here? <button type="button" class="link-btn" data-action="show-signup" data-testid="link-create-account">Create an account</button></p><button class="auth-ghost"',
+      );
+    }
+    return html;
+  };
+
+  function viewOAuthSignup() {
+    const L = ui.login;
+    const profile = L.oauthProfile || {};
+    const e = L.errors || {};
+    const field = (id, name, label, value, type) =>
+      '<label class="lbl" for="' +
+      id +
+      '">' +
+      label +
+      '</label><input class="auth-inp' +
+      (e[name] ? ' invalid' : '') +
+      '" id="' +
+      id +
+      '" name="' +
+      name +
+      '" type="' +
+      type +
+      '" value="' +
+      esc(value || '') +
+      '" autocomplete="' +
+      (name === 'name' ? 'name' : 'new-password') +
+      '" data-testid="oauth-' +
+      name +
+      '">' +
+      '<div class="err" data-testid="oauth-error-' +
+      name +
+      '">' +
+      esc(e[name] || '') +
+      '</div>';
+    return (
+      '<div class="auth" data-testid="page-oauth-signup"><header class="auth-top"><span class="brand-mini auth-brand">' +
+      logoSvg() +
+      'ERP Consultant Copilot</span></header><div class="auth-grid"><section class="auth-left">' +
+      '<h1 class="auth-h">Finish creating your account</h1><p class="auth-sub">Verified by ' +
+      esc(cap1(profile.provider)) +
+      '. Choose a password to use this account with email sign-in too.</p><div class="auth-card">' +
+      (L.banner
+        ? '<div class="banner" role="alert" data-testid="oauth-signup-error">' + esc(L.banner) + '</div>'
+        : '') +
+      '<form data-form="oauth-signup" novalidate>' +
+      field('oauth-name', 'name', 'Full name', profile.name, 'text') +
+      '<label class="lbl" for="oauth-email">Verified email</label><input class="auth-inp" id="oauth-email" value="' +
+      esc(profile.email) +
+      '" readonly data-testid="oauth-email">' +
+      field('oauth-password', 'password', 'Password', '', 'password') +
+      field('oauth-confirm-password', 'confirmPassword', 'Confirm password', '', 'password') +
+      '<button class="auth-primary" data-testid="btn-oauth-complete" ' +
+      (L.loading ? 'disabled' : '') +
+      '>' +
+      (L.loading ? 'Creating account…' : 'Create account') +
+      '</button></form></div></section><section class="auth-art" aria-hidden="true">' +
+      authArt() +
+      '</section></div></div>'
     );
   }
-  return html;
-};
 
-function viewOAuthSignup() {
-  const L = ui.login;
-  const profile = L.oauthProfile || {};
-  const e = L.errors || {};
-  const field = (id, name, label, value, type) =>
-    '<label class="lbl" for="' + id + '">' + label + '</label><input class="auth-inp' +
-    (e[name] ? ' invalid' : '') + '" id="' + id + '" name="' + name + '" type="' + type +
-    '" value="' + esc(value || '') + '" autocomplete="' + (name === 'name' ? 'name' : 'new-password') +
-    '" data-testid="oauth-' + name + '">' +
-    '<div class="err" data-testid="oauth-error-' + name + '">' + esc(e[name] || '') + '</div>';
-  return (
-    '<div class="auth" data-testid="page-oauth-signup"><header class="auth-top"><span class="brand-mini auth-brand">' +
-    logoSvg() + 'ERP Consultant Copilot</span></header><div class="auth-grid"><section class="auth-left">' +
-    '<h1 class="auth-h">Finish creating your account</h1><p class="auth-sub">Verified by ' + esc(cap1(profile.provider)) +
-    '. Choose a password to use this account with email sign-in too.</p><div class="auth-card">' +
-    (L.banner ? '<div class="banner" role="alert" data-testid="oauth-signup-error">' + esc(L.banner) + '</div>' : '') +
-    '<form data-form="oauth-signup" novalidate>' +
-    field('oauth-name', 'name', 'Full name', profile.name, 'text') +
-    '<label class="lbl" for="oauth-email">Verified email</label><input class="auth-inp" id="oauth-email" value="' +
-    esc(profile.email) + '" readonly data-testid="oauth-email">' +
-    field('oauth-password', 'password', 'Password', '', 'password') +
-    field('oauth-confirm-password', 'confirmPassword', 'Confirm password', '', 'password') +
-    '<button class="auth-primary" data-testid="btn-oauth-complete" ' + (L.loading ? 'disabled' : '') + '>' +
-    (L.loading ? 'Creating account…' : 'Create account') +
-    '</button></form></div></section><section class="auth-art" aria-hidden="true">' +
-    authArt() + '</section></div></div>'
-  );
-}
-
-function viewSignup() {
-  const L = ui.login;
-  const e = L.errors || {};
-  const v = L.signup || {};
-  const field = (id, name, type, label, placeholder, auto, value) =>
-    '<label for="' + id + '" class="visually-hidden">' + label + '</label>' +
-    '<input class="auth-inp' + (e[name] ? ' invalid' : '') + '" id="' + id + '" name="' + name + '" type="' + type +
-    '" placeholder="' + placeholder + '" autocomplete="' + auto + '" value="' + esc(value || '') +
-    '" aria-invalid="' + !!e[name] + '" data-testid="input-signup-' + name + '">' +
-    '<div class="err" data-testid="error-signup-' + name + '">' + esc(e[name] || '') + '</div>';
-  return (
-    '<div class="auth" data-testid="page-signup"><header class="auth-top"><span class="brand-mini auth-brand">' + logoSvg() +
-    'ERP Consultant Copilot</span></header><div class="auth-grid"><section class="auth-left">' +
-    '<h1 class="auth-h" data-testid="page-title">Create your account</h1>' +
-    '<p class="auth-sub">New accounts get the User role. An admin can change it later.</p>' +
-    '<div class="auth-card" data-testid="signup-card">' +
-    (L.banner ? '<div class="banner" role="alert" data-testid="signup-error-banner">' + esc(L.banner) + '</div>' : '') +
-    '<form data-form="auth-signup" novalidate data-testid="signup-form">' +
-    field('signup-name', 'name', 'text', 'Full name', 'Full name', 'name', v.name) +
-    field('signup-email', 'email', 'email', 'Email', 'Work email', 'email', v.email) +
-    field('signup-password', 'password', 'password', 'Password', 'Password (8+ characters, a letter and a number)', 'new-password', '') +
-    field('signup-confirm', 'confirm', 'password', 'Confirm password', 'Confirm password', 'new-password', '') +
-    '<button class="auth-primary" data-testid="btn-signup" ' + (L.loading ? 'disabled' : '') + '>' +
-    (L.loading ? 'Creating account…' : 'Create account') + '</button></form></div>' +
-    '<p class="auth-switch">Already have an account? <button type="button" class="link-btn" data-action="show-signin" data-testid="link-sign-in">Sign in</button></p>' +
-    '</section><section class="auth-art" aria-hidden="true">' + authArt() + '</section></div></div>'
-  );
-}
-
-function focusSignupError() {
-  const x = $('.auth-inp.invalid');
-  if (x) x.focus();
-}
-
-document.addEventListener(
-  'click',
-  (e) => {
-    const el = e.target.closest('[data-action="show-signup"],[data-action="show-signin"]');
-    if (!el) return;
-    e.preventDefault();
-    e.stopImmediatePropagation();
+  function viewSignup() {
     const L = ui.login;
-    L.errors = {};
-    L.banner = '';
-    L.loading = false;
-    if (el.dataset.action === 'show-signup') {
-      L.signup = { email: L.email || '' };
-      L.step = 'signup';
-    } else {
-      L.step = 'email';
-    }
-    render();
-    setTimeout(() => {
-      const f = $(L.step === 'signup' ? '#signup-name' : '#login-email');
-      if (f) f.focus();
-    }, 0);
-  },
-  true,
-);
+    const e = L.errors || {};
+    const v = L.signup || {};
+    const field = (id, name, type, label, placeholder, auto, value) =>
+      '<label for="' +
+      id +
+      '" class="visually-hidden">' +
+      label +
+      '</label>' +
+      '<input class="auth-inp' +
+      (e[name] ? ' invalid' : '') +
+      '" id="' +
+      id +
+      '" name="' +
+      name +
+      '" type="' +
+      type +
+      '" placeholder="' +
+      placeholder +
+      '" autocomplete="' +
+      auto +
+      '" value="' +
+      esc(value || '') +
+      '" aria-invalid="' +
+      !!e[name] +
+      '" data-testid="input-signup-' +
+      name +
+      '">' +
+      '<div class="err" data-testid="error-signup-' +
+      name +
+      '">' +
+      esc(e[name] || '') +
+      '</div>';
+    return (
+      '<div class="auth" data-testid="page-signup"><header class="auth-top"><span class="brand-mini auth-brand">' +
+      logoSvg() +
+      'ERP Consultant Copilot</span></header><div class="auth-grid"><section class="auth-left">' +
+      '<h1 class="auth-h" data-testid="page-title">Create your account</h1>' +
+      '<p class="auth-sub">New accounts get the User role. An admin can change it later.</p>' +
+      '<div class="auth-card" data-testid="signup-card">' +
+      (L.banner
+        ? '<div class="banner" role="alert" data-testid="signup-error-banner">' + esc(L.banner) + '</div>'
+        : '') +
+      '<form data-form="auth-signup" novalidate data-testid="signup-form">' +
+      field('signup-name', 'name', 'text', 'Full name', 'Full name', 'name', v.name) +
+      field('signup-email', 'email', 'email', 'Email', 'Work email', 'email', v.email) +
+      field(
+        'signup-password',
+        'password',
+        'password',
+        'Password',
+        'Password (8+ characters, a letter and a number)',
+        'new-password',
+        '',
+      ) +
+      field('signup-confirm', 'confirm', 'password', 'Confirm password', 'Confirm password', 'new-password', '') +
+      '<button class="auth-primary" data-testid="btn-signup" ' +
+      (L.loading ? 'disabled' : '') +
+      '>' +
+      (L.loading ? 'Creating account…' : 'Create account') +
+      '</button></form></div>' +
+      '<p class="auth-switch">Already have an account? <button type="button" class="link-btn" data-action="show-signin" data-testid="link-sign-in">Sign in</button></p>' +
+      '</section><section class="auth-art" aria-hidden="true">' +
+      authArt() +
+      '</section></div></div>'
+    );
+  }
 
-document.addEventListener(
-  'submit',
-  (e) => {
-    const f = e.target;
-    if (f.dataset.form !== 'auth-signup') return;
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    const L = ui.login;
-    if (L.loading) return;
-    const v = {
-      name: f.elements.name.value.trim(),
-      email: f.elements.email.value.trim(),
-      password: f.elements.password.value,
-      confirm: f.elements.confirm.value,
-    };
-    const errs = {};
-    if (!v.name) errs.name = 'Full name is required';
-    else if (v.name.length < 2) errs.name = 'Name must be at least 2 characters';
-    if (!v.email) errs.email = 'Email is required';
-    else if (!EMAIL_RE.test(v.email)) errs.email = 'Enter a valid email address';
-    if (!v.password) errs.password = 'Password is required';
-    else if (v.password.length < 8 || utf8Length(v.password) > 72 || !/[a-z]/i.test(v.password) || !/\d/.test(v.password)) {
-      errs.password = 'Use 8 to 72 bytes with a letter and a number';
-    }
-    if (!v.confirm) errs.confirm = 'Confirm your password';
-    else if (v.confirm !== v.password) errs.confirm = 'Passwords don’t match';
-    L.signup = { name: v.name, email: v.email };
-    L.errors = errs;
-    L.banner = '';
-    if (Object.keys(errs).length) {
+  function focusSignupError() {
+    const x = $('.auth-inp.invalid');
+    if (x) x.focus();
+  }
+
+  document.addEventListener(
+    'click',
+    (e) => {
+      const el = e.target.closest('[data-action="show-signup"],[data-action="show-signin"]');
+      if (!el) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const L = ui.login;
+      L.errors = {};
+      L.banner = '';
+      L.loading = false;
+      if (el.dataset.action === 'show-signup') {
+        L.signup = { email: L.email || '' };
+        L.step = 'signup';
+      } else {
+        L.step = 'email';
+      }
       render();
-      focusSignupError();
-      return;
-    }
-    L.loading = true;
-    L.remember = true;
-    render();
-    api('/api/auth/register', { method: 'POST', body: { name: v.name, email: v.email, password: v.password } })
-      .then((r) => {
-        L.loading = false;
-        L.signup = null;
-        finishLogin(r, 'Email');
-      })
-      .catch((err) => {
-        L.loading = false;
-        if (err.code === 'validation' && err.data.fields) L.errors = err.data.fields;
-        else L.banner = err.message;
+      setTimeout(() => {
+        const f = $(L.step === 'signup' ? '#signup-name' : '#login-email');
+        if (f) f.focus();
+      }, 0);
+    },
+    true,
+  );
+
+  document.addEventListener(
+    'submit',
+    (e) => {
+      const f = e.target;
+      if (f.dataset.form !== 'auth-signup') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const L = ui.login;
+      if (L.loading) return;
+      const v = {
+        name: f.elements.name.value.trim(),
+        email: f.elements.email.value.trim(),
+        password: f.elements.password.value,
+        confirm: f.elements.confirm.value,
+      };
+      const errs = {};
+      if (!v.name) errs.name = 'Full name is required';
+      else if (v.name.length < 2) errs.name = 'Name must be at least 2 characters';
+      if (!v.email) errs.email = 'Email is required';
+      else if (!EMAIL_RE.test(v.email)) errs.email = 'Enter a valid email address';
+      if (!v.password) errs.password = 'Password is required';
+      else if (
+        v.password.length < 8 ||
+        utf8Length(v.password) > 72 ||
+        !/[a-z]/i.test(v.password) ||
+        !/\d/.test(v.password)
+      ) {
+        errs.password = 'Use 8 to 72 bytes with a letter and a number';
+      }
+      if (!v.confirm) errs.confirm = 'Confirm your password';
+      else if (v.confirm !== v.password) errs.confirm = 'Passwords don’t match';
+      L.signup = { name: v.name, email: v.email };
+      L.errors = errs;
+      L.banner = '';
+      if (Object.keys(errs).length) {
         render();
         focusSignupError();
-      });
-  },
-  true,
-);
+        return;
+      }
+      L.loading = true;
+      L.remember = true;
+      render();
+      api('/api/auth/register', { method: 'POST', body: { name: v.name, email: v.email, password: v.password } })
+        .then((r) => {
+          L.loading = false;
+          L.signup = null;
+          finishLogin(r, 'Email');
+        })
+        .catch((err) => {
+          L.loading = false;
+          if (err.code === 'validation' && err.data.fields) L.errors = err.data.fields;
+          else L.banner = err.message;
+          render();
+          focusSignupError();
+        });
+    },
+    true,
+  );
   /* =================== Init =================== */
   if (isFresh) {
     seedChats();

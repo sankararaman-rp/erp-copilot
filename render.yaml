@@ -18,3 +18,11 @@ services:
         value: "true"
       - key: NODE_VERSION
         value: "20"
+      # Google OAuth. The redirect URI in Google Cloud must be
+      # <APP_BASE_URL>/api/auth/oauth/google/callback
+      - key: APP_BASE_URL
+        value: https://erp-consultant-copilot.onrender.com
+      - key: GOOGLE_CLIENT_ID
+        value: 368769775867-luogtia8nr4753s1tk17sq7hf5gj5cia.apps.googleusercontent.com
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false

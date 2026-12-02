@@ -7,7 +7,8 @@ const config = {
   MONGODB_DB: process.env.MONGODB_DB || 'erp_copilot',
   JWT_SECRET: process.env.JWT_SECRET || 'change-me-in-dotenv',
   JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '12h',
-  APP_BASE_URL: (process.env.APP_BASE_URL || `http://localhost:${Number(process.env.PORT) || 3000}`).replace(/\/+$/, ''),
+  // RENDER_EXTERNAL_URL is set automatically by Render (e.g. https://your-app.onrender.com).
+  APP_BASE_URL: (process.env.APP_BASE_URL || process.env.RENDER_EXTERNAL_URL || `http://localhost:${Number(process.env.PORT) || 3000}`).replace(/\/+$/, ''),
   GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID || '',
   GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET || '',
   APPLE_CLIENT_ID: process.env.APPLE_CLIENT_ID || '',
