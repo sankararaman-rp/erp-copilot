@@ -12,6 +12,7 @@ function createApp() {
   app.use('/api/users', require('./routes/users'));
   app.use('/api/data', require('./routes/data'));
   app.use('/api/admin', require('./routes/admin'));
+  app.use('/api/ai', require('./routes/ai'));
   app.use('/api', (req, res) => res.status(404).json({ error: 'not_found', message: 'Unknown API route.' }));
 
   // SQL engine used by the browser to answer Chat questions over the snapshot.

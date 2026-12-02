@@ -1120,6 +1120,9 @@ Email,Email,Lowercase and validate format`,
       {
         not_granted:
           'Nova Live wasn’t allowed, so I can’t use it in this view. Switch to Nova Local, or allow it from the artifact’s Permissions menu.',
+        not_configured: 'Nova Live isn’t set up on this server. Ask an admin to add an AI_API_KEY.',
+        refusal: 'Nova Live declined to answer this. Try rephrasing, or switch to Nova Local.',
+        network: 'Nova Live couldn’t reach the server. Check your connection and try again.',
         rate_limited: 'Nova Live is busy right now. Wait a minute and try again.',
         sampling_disabled: 'Nova Live is turned off for your account. Switch to Nova Local.',
       }[code] || 'Nova Live couldn’t answer (' + (code || 'error') + '). Try again or switch to Nova Local.'
@@ -9470,6 +9473,80 @@ Email,Email,Lowercase and validate format`,
   }
 
   /* ---------- HTTP helper ---------- */
+  /* ---------- Nova Live through the server (/api/ai) when not running inside claude.ai ---------- */
+  function aiError(code, text) {
+    const err = new Error('Nova Live failed: ' + (code || 'error'));
+    err.code = code || 'upstream_error';
+    if (text) err.text = text;
+    return err;
+  }
+  async function aiFetch(body, signal) {
+    let res;
+    try {
+      res = await fetch('/api/ai/complete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + ((session && session.token) || '') },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (e) {
+      throw aiError(e && e.name === 'AbortError' ? 'aborted' : 'network');
+    }
+    if (!res.ok) {
+      let data = null;
+      try {
+        data = await res.json();
+      } catch (e) {}
+      if (res.status === 401) sessionExpired();
+      throw aiError((data && data.error) || 'http_' + res.status);
+    }
+    return res;
+  }
+  // Same call shape as window.claude's sample capability: sample(prompt, opts) and sample.json(prompt, opts).
+  async function serverSample(prompt, opts) {
+    opts = opts || {};
+    const res = await aiFetch({ prompt, tier: opts.modelTier }, opts.signal);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffered = '',
+      text = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffered += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buffered.indexOf('\n')) >= 0) {
+        const line = buffered.slice(0, nl).trim();
+        buffered = buffered.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.error) throw aiError(msg.error, msg.text || text);
+        if (typeof msg.t === 'string') {
+          text = msg.t;
+          if (opts.onText) opts.onText({ text });
+        }
+        if (msg.done) text = msg.text || text;
+      }
+    }
+    return { text };
+  }
+  serverSample.json = async (prompt, opts) => {
+    opts = opts || {};
+    const res = await aiFetch({ prompt, tier: opts.modelTier, json: true }, opts.signal);
+    return res.json();
+  };
+  async function loadServerAi() {
+    if (window.claude && typeof window.claude.use === 'function') return; // claude.ai provides its own
+    caps.sample = null;
+    if (!session || !session.token) return;
+    try {
+      const status = await api('/api/ai/status');
+      if (status.enabled) caps.sample = serverSample;
+    } catch (e) {}
+    if (state.settings.defaultModel === 'live' && caps.sample) ui.model = 'live';
+    if (!caps.sample && ui.model === 'live') ui.model = 'local';
+  }
+
   async function api(path, opts) {
     opts = opts || {};
     const headers = { 'Content-Type': 'application/json' };
@@ -9571,6 +9648,7 @@ Email,Email,Lowercase and validate format`,
       DB = null;
       dbError = e.message;
     }
+    await loadServerAi();
   }
   async function boot() {
     await initDb();

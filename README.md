@@ -168,5 +168,10 @@ in `docs/ERP_Copilot_Test_Cases.xlsx`.
 - `/api/auth/check-email` reveals whether an account exists; remove it if that matters.
 - Agents, documents, chats, prompts and schedules are still stored in each browser
   (localStorage). Users, permissions, the audit log and the ERP database are on the server.
-- Nova Live AI, voice input and read-aloud only work inside claude.ai; elsewhere the app
-  uses its offline answers and hides those buttons.
+- Nova Live AI answers come from a free open-source LLM through `/api/ai`, using any
+  OpenAI-compatible endpoint: Groq's free tier with the open-weight gpt-oss-120b by default (set
+  `AI_API_KEY`), OpenRouter free models, or Ollama on your own machine (`AI_BASE_URL`,
+  `AI_MODEL`; see `.env.example`). Requests are limited to 20 per
+  user per minute, and the User role needs "Nova Live AI" allowed in Admin › Settings. Without a
+  key the app uses its offline Nova Local answers. Voice input and read-aloud still only work
+  inside claude.ai.

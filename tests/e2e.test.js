@@ -71,6 +71,16 @@ const waitFor = async (fn, ms = 20000) => {
   check('API: suspended user is blocked', r.status === 403);
   r = await call('/api/users', { token: userToken });
   check('API: user cannot list users', r.status === 403);
+  r = await call('/api/ai/status');
+  check('API: Nova Live status requires sign-in', r.status === 401);
+  r = await call('/api/ai/complete', { method: 'POST', token: userToken, body: {} });
+  check('API: Nova Live rejects an empty prompt', r.status === 400);
+  if (!config.AI_API_KEY && !/localhost|127\.0\.0\.1/.test(config.AI_BASE_URL)) {
+    r = await call('/api/ai/status', { token: userToken });
+    check('API: Nova Live reports missing API key', r.status === 200 && r.body.enabled === false);
+    r = await call('/api/ai/complete', { method: 'POST', token: userToken, body: { prompt: 'Hello' } });
+    check('API: Nova Live is refused without an API key', r.status === 403 && r.body.error === 'not_configured');
+  }
   r = await call('/api/data/changes', {
     method: 'POST',
     token: userToken,

@@ -26,3 +26,10 @@ services:
         value: 368769775867-luogtia8nr4753s1tk17sq7hf5gj5cia.apps.googleusercontent.com
       - key: GOOGLE_CLIENT_SECRET
         sync: false
+      # Nova Live (AI answers) from a free open-source model. Free key: console.groq.com/keys
+      - key: AI_API_KEY
+        sync: false
+      - key: AI_BASE_URL
+        value: https://api.groq.com/openai/v1
+      - key: AI_MODEL
+        value: openai/gpt-oss-120b
