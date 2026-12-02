@@ -97,7 +97,8 @@ with `docker compose up -d`.
 | POST | /api/auth/sso | anyone | Simulated Google/Apple sign-in |
 | GET | /api/auth/me | signed in | Current user and permissions |
 | GET | /api/data/snapshot | signed in | All ERP collections |
-| POST | /api/data/records | admin | Create a validated ERP record in MongoDB |
+| POST | /api/data/records | admin | Create a validated ERP record in MongoDB; duplicate IDs and identical records are rejected |
+| DELETE | /api/data/records/:table/:id | admin | Delete an ERP record and related rows marked `ON DELETE CASCADE` in the SQL schema |
 | POST | /api/data/changes | admin | Apply deletes/upserts confirmed in Chat |
 | GET/POST | /api/users | admin | List / create users |
 | PATCH/DELETE | /api/users/:id | admin | Edit role, name, status / delete |
@@ -106,7 +107,10 @@ with `docker compose up -d`.
 | GET/PUT | /api/admin/policy | admin | User permissions |
 | POST | /api/admin/restore-db | admin | Restore the sample ERP data |
 
-Send `Authorization: Bearer <token>` on protected routes.
+Send `Authorization: Bearer <token>` on protected routes. The ERP Data screen shows company
+and collection cards; opening a collection under a company filters records to that company.
+Deleting a company or a referenced record also removes dependent records where the SQL schema
+declares `ON DELETE CASCADE`. ERP collection primary keys have unique MongoDB indexes.
 
 ## Tests
 

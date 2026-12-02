@@ -8214,7 +8214,7 @@ Email,Email,Lowercase and validate format`,
       }
     }
 
-    if (!A.company && A.table !== 'fx_rates') {
+    if (!A.company && A.table === 'companies') {
       const companies = dbq(
         'SELECT company_id,name,industry,country,city,currency,implementation_status FROM companies ORDER BY name',
       );
@@ -8240,9 +8240,25 @@ Email,Email,Lowercase and validate format`,
               '</span></span></button>',
           )
           .join('') +
-        '<button class="card erp-company-card erp-global-card" data-action="adm-global-table" data-value="fx_rates" data-testid="adm-fx-card"><span class="erp-company-top"><strong>Exchange Rates</strong><span class="badge">' +
-        dbq1('SELECT COUNT(*) FROM fx_rates') +
-        '</span></span><span class="muted">Global reference data</span><span class="erp-company-bottom"><span>FX rates</span><span class="pill">Open data</span></span></button></div>'
+        '</div><div class="erp-section-heading"><div><h2>ERP data collections</h2><p class="card-sub">Browse records by type across all companies.</p></div></div><div class="erp-collection-grid" data-testid="adm-collection-cards">' +
+        TABLES.filter((table) => table !== 'companies')
+          .map((table) => {
+            const count = dbq1('SELECT COUNT(*) FROM ' + table);
+            const subtitle = table === 'fx_rates' ? 'Global reference data' : 'Records across all companies';
+            return (
+              '<button class="card erp-collection-card" data-action="adm-global-table" data-value="' +
+              table +
+              '" data-testid="adm-collection-card"><span><strong>' +
+              esc(ERP_DATA_LABELS[table]) +
+              '</strong><span class="badge">' +
+              count +
+              '</span></span><small>' +
+              subtitle +
+              '</small></button>'
+            );
+          })
+          .join('') +
+        '</div>'
       );
     }
 
@@ -8261,7 +8277,7 @@ Email,Email,Lowercase and validate format`,
         'subsidiaries',
         'contact_email',
       ];
-      const sections = TABLES.filter((table) => table !== 'companies' && table !== 'fx_rates');
+      const sections = TABLES.filter((table) => table !== 'companies');
       return (
         '<div class="toolbar erp-detail-toolbar"><button class="btn" data-action="adm-company-back" data-testid="adm-company-back">' +
         icon('left', 'sm') +
@@ -8282,10 +8298,16 @@ Email,Email,Lowercase and validate format`,
               '</strong></div>',
           )
           .join('') +
-        '</div></section><div class="erp-section-heading"><div><h2>Company data</h2><p class="card-sub">Choose a collection to view records for this company.</p></div></div><div class="erp-collection-grid" data-testid="adm-company-sections">' +
+        '</div></section><div class="erp-section-heading"><div><h2>Company data</h2><p class="card-sub">Choose a collection to view records for this company.</p></div><button class="btn danger-text" data-action="adm-delete-record" data-table="companies" data-id="' +
+        esc(company.company_id) +
+        '" data-testid="adm-delete-company">Delete company</button></div><div class="erp-collection-grid" data-testid="adm-company-sections">' +
         sections
           .map((table) => {
-            const count = dbq1('SELECT COUNT(*) FROM ' + table + ' WHERE company_id = ?', [A.company]);
+            const count =
+              table === 'fx_rates'
+                ? dbq1('SELECT COUNT(*) FROM fx_rates')
+                : dbq1('SELECT COUNT(*) FROM ' + table + ' WHERE company_id = ?', [A.company]);
+            const subtitle = table === 'fx_rates' ? 'Global reference data' : 'View company records';
             return (
               '<button class="card erp-collection-card" data-action="adm-company-table" data-value="' +
               table +
@@ -8293,7 +8315,9 @@ Email,Email,Lowercase and validate format`,
               esc(ERP_DATA_LABELS[table]) +
               '</strong><span class="badge">' +
               count +
-              '</span></span><small>View company records</small></button>'
+              '</span></span><small>' +
+              subtitle +
+              '</small></button>'
             );
           })
           .join('') +
@@ -8303,8 +8327,8 @@ Email,Email,Lowercase and validate format`,
 
     const table = A.table;
     const columns = dbq('PRAGMA table_info(' + table + ')').rows;
-    const filters = table === 'fx_rates' ? [] : ['company_id = ?'];
-    const params = table === 'fx_rates' ? [] : [A.company];
+    const filters = table !== 'fx_rates' && A.company ? ['company_id = ?'] : [];
+    const params = filters.length ? [A.company] : [];
     if (A.dq.trim()) {
       filters.push('(' + columns.map((column) => 'CAST(' + column[1] + ' AS TEXT) LIKE ?').join(' OR ') + ')');
       columns.forEach(() => params.push('%' + A.dq.trim() + '%'));
@@ -8314,7 +8338,8 @@ Email,Email,Lowercase and validate format`,
     const pages = Math.max(1, Math.ceil(total / 25));
     if (A.page >= pages) A.page = pages - 1;
     const data = dbq('SELECT * FROM ' + table + where + ' LIMIT 25 OFFSET ' + A.page * 25, params);
-    const backLabel = table === 'fx_rates' ? 'ERP Data' : company.name;
+    const primaryKeyIndex = columns.findIndex((column) => column[5] === 1);
+    const backLabel = company ? company.name : 'ERP Data';
     return (
       '<div class="toolbar erp-detail-toolbar"><button class="btn" data-action="adm-company-back" data-testid="adm-company-back">' +
       icon('left', 'sm') +
@@ -8329,11 +8354,13 @@ Email,Email,Lowercase and validate format`,
       'Add record</button></div>' +
       (table === 'fx_rates'
         ? '<p class="card-sub">Global exchange-rate reference data.</p>'
-        : '<p class="card-sub erp-company-context">Records for ' +
-          esc(company.name) +
-          ' (' +
-          esc(company.company_id) +
-          ').</p>') +
+        : company
+          ? '<p class="card-sub erp-company-context">Records for ' +
+            esc(company.name) +
+            ' (' +
+            esc(company.company_id) +
+            ').</p>'
+          : '<p class="card-sub erp-company-context">Records across all companies.</p>') +
       '<section class="card erp-records-card"><div class="toolbar"><input class="inp grow" type="search" id="adm-dq" placeholder="Search any column" value="' +
       esc(A.dq) +
       '" data-testid="adm-db-search" aria-label="Search rows"><span class="count" data-testid="adm-db-row-count">' +
@@ -8348,13 +8375,18 @@ Email,Email,Lowercase and validate format`,
       (A.page >= pages - 1 ? 'disabled' : '') +
       '>Next</button></div><div class="table-wrap"><table class="tbl dense" data-testid="adm-db-grid"><thead><tr>' +
       data.cols.map((column) => '<th>' + esc(column.replace(/_/g, ' ')) + '</th>').join('') +
+      '<th>Actions</th>' +
       '</tr></thead><tbody>' +
       data.rows
         .map(
           (row) =>
             '<tr data-testid="adm-db-row">' +
             row.map((value) => '<td>' + esc(fmtCell(value)) + '</td>').join('') +
-            '</tr>',
+            '<td><button class="btn sm danger-text" data-action="adm-delete-record" data-table="' +
+            table +
+            '" data-id="' +
+            esc(row[primaryKeyIndex]) +
+            '" data-testid="adm-db-delete">Delete</button></td></tr>',
         )
         .join('') +
       '</tbody></table></div>' +
@@ -8404,13 +8436,17 @@ Email,Email,Lowercase and validate format`,
         rows
           .map(
             (x) =>
-              '<div><span style="width:160px;font-family:var(--mono);font-size:.85rem">' +
+              '<button class="erp-stat-link" data-action="adm-open-collection" data-value="' +
               x[0] +
-              '</span><span class="meter" style="flex:1"><i style="width:' +
+              '" data-testid="adm-table-size"><span class="erp-stat-label"><strong>' +
+              esc(ERP_DATA_LABELS[x[0]] || x[0]) +
+              '</strong><small>' +
+              (x[0] === 'fx_rates' ? 'Global reference data' : 'Across all companies') +
+              '</small></span><span class="meter" style="flex:1"><i style="width:' +
               Math.max(2, (x[1] / max) * 100) +
               '%"></i></span><span class="badge">' +
               x[1] +
-              '</span></div>',
+              '</span></button>',
           )
           .join('') +
         '</div></section>' +
@@ -8760,6 +8796,24 @@ Email,Email,Lowercase and validate format`,
           const label = name.replace(/_/g, ' ');
           const fieldMessage = fieldErr(e, name, 'erp-record-error-' + name);
           const foreignKey = foreignKeys.find((key) => key[3] === name);
+          if (name === 'company_id' && m.companyId) {
+            return (
+              '<label class="lbl" for="' +
+              id +
+              '">' +
+              esc(label) +
+              ' <span class="opt">Required</span></label><input class="inp" id="' +
+              id +
+              '" name="' +
+              name +
+              '" value="' +
+              esc(m.companyId) +
+              '" readonly data-testid="erp-record-field-' +
+              name +
+              '">' +
+              fieldMessage
+            );
+          }
           if (foreignKey) {
             const target = foreignKey[2];
             const targetKey = foreignKey[4];
@@ -8769,11 +8823,14 @@ Email,Email,Lowercase and validate format`,
               targetCols.find((targetCol) => targetCol[1] !== targetKey && targetCol[1] !== 'company_id');
             const displayKey = displayColumn ? displayColumn[1] : targetKey;
             const scoped = m.companyId && targetCols.some((targetCol) => targetCol[1] === 'company_id');
+            const includeCompanyId =
+              !scoped && targetKey !== 'company_id' && targetCols.some((targetCol) => targetCol[1] === 'company_id');
             const choices = dbq(
               'SELECT ' +
                 targetKey +
                 ', ' +
                 displayKey +
+                (includeCompanyId ? ', company_id' : '') +
                 ' FROM ' +
                 target +
                 (scoped ? ' WHERE company_id = ?' : '') +
@@ -8808,7 +8865,7 @@ Email,Email,Lowercase and validate format`,
                     '"' +
                     (String(value) === String(choice[0]) ? ' selected' : '') +
                     '>' +
-                    esc(choice[0] + ' — ' + choice[1]) +
+                    esc(choice[0] + ' — ' + choice[1] + (includeCompanyId ? ' (' + choice[2] + ')' : '')) +
                     '</option>',
                 )
                 .join('') +
@@ -9091,6 +9148,13 @@ Email,Email,Lowercase and validate format`,
         ui.adm.dq = '';
         render();
         break;
+      case 'adm-open-collection':
+        ui.adm.company = null;
+        ui.adm.table = val;
+        ui.adm.page = 0;
+        ui.adm.dq = '';
+        location.hash = '#admin-database';
+        break;
       case 'adm-add-record':
         openModal({
           type: 'x-erp-record',
@@ -9100,10 +9164,46 @@ Email,Email,Lowercase and validate format`,
           errors: {},
         });
         break;
-        ui.adm.page = 0;
-        ui.adm.dq = '';
-        render();
+      case 'adm-delete-record': {
+        const table = el.dataset.table;
+        const primaryKey = TABLES.includes(table)
+          ? dbq('PRAGMA table_info(' + table + ')').rows.find((column) => column[5] === 1)
+          : null;
+        if (!primaryKey || !id) {
+          toast('This ERP record can’t be identified for deletion.', 'error');
+          break;
+        }
+        confirmBox(
+          table === 'companies' ? 'Delete company?' : 'Delete ERP record?',
+          'Delete ' +
+            (ERP_DATA_LABELS[table] || table) +
+            ' record ' +
+            id +
+            '? Any records that depend on it will also be deleted.',
+          'Delete record',
+          true,
+          () =>
+            api('/api/data/records/' + encodeURIComponent(table) + '/' + encodeURIComponent(id), {
+              method: 'DELETE',
+            })
+              .then(async (result) => {
+                await loadSnapshot();
+                await refreshAdminData();
+                if (table === 'companies') {
+                  ui.adm.company = null;
+                  ui.adm.table = 'companies';
+                }
+                render();
+                toast(
+                  'Deleted ' +
+                    plural(result.totalDeleted, 'record') +
+                    (result.totalDeleted > 1 ? ', including related records' : ''),
+                );
+              })
+              .catch((err) => toast(err.message, 'error')),
+        );
         break;
+      }
       case 'adm-page':
         ui.adm.page = Math.max(0, ui.adm.page + +val);
         render();

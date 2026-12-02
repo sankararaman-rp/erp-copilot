@@ -61,8 +61,30 @@ const waitFor = async (fn, ms = 20000) => {
     body: { table: 'companies', record: { company_id: 'C031', name: 'Unauthorized' } },
   });
   check('API: user cannot create ERP records', r.status === 403);
+  r = await call('/api/data/records/customers/CUST-NEW-01', { method: 'DELETE', token: userToken });
+  check('API: user cannot delete ERP records', r.status === 403);
   r = await call('/api/data/snapshot', { token: userToken });
   check('API: snapshot returns 30 companies', r.status === 200 && r.body.tables.companies.length === 30);
+  r = await call('/api/data/records', {
+    method: 'POST',
+    token: adminToken,
+    body: { table: 'companies', record: { company_id: 'C001', name: 'Duplicate ID' } },
+  });
+  check('API: duplicate primary key is rejected', r.status === 409);
+  const seededCustomer = await db.collection('customers').findOne({ company_id: 'C001' });
+  const duplicateCustomer = { ...seededCustomer, customer_id: 'CUST-INDEX-DUP' };
+  delete duplicateCustomer._id;
+  let duplicateIndexRejected = false;
+  try {
+    await db.collection('customers').insertOne(duplicateCustomer);
+  } catch (error) {
+    duplicateIndexRejected = error.code === 11000;
+  }
+  check(
+    'DB: unique business-record index rejects duplicate rows with different IDs',
+    duplicateIndexRejected &&
+      (await db.collection('customers').countDocuments({ customer_id: 'CUST-INDEX-DUP' })) === 0,
+  );
   const otherCompanyCustomer = await db.collection('customers').findOne({ company_id: 'C002' });
   r = await call('/api/data/records', {
     method: 'POST',
@@ -138,22 +160,42 @@ const waitFor = async (fn, ms = 20000) => {
   submit(tid('password-form'));
   check('UI: admin console opens', await waitFor(() => !!tid('admin-layout')));
   check('UI: dashboard shows 30 companies', tid('adm-stat-companies').textContent === '30');
-  w.location.hash = '#admin-database';
+  const invoiceShortcut = Array.from(d.querySelectorAll('[data-testid="adm-table-size"]')).find(
+    (el) => el.dataset.value === 'invoices',
+  );
+  check('UI: dashboard lists every ERP collection', d.querySelectorAll('[data-testid="adm-table-size"]').length === 13);
+  click(invoiceShortcut);
+  await waitFor(() => !!tid('adm-db-table-name') && tid('adm-db-table-name').textContent === 'Invoices');
+  check('UI: dashboard collection shortcut opens records', !!tid('adm-db-grid'));
+  click(tid('adm-company-back'));
   await waitFor(() => !!tid('adm-company-grid'));
   check(
     'UI: ERP Data shows company cards',
     tid('admin-nav-database').textContent.trim() === 'ERP Data' &&
-      d.querySelectorAll('[data-testid="adm-company-card"]').length === 30,
+      d.querySelectorAll('[data-testid="adm-company-card"]').length === 30 &&
+      d.querySelectorAll('[data-testid="adm-collection-card"]').length === 12,
   );
   const firstCompany = d.querySelector('[data-testid="adm-company-card"]');
   const firstCompanyId = firstCompany.dataset.id;
   click(firstCompany);
   await waitFor(() => !!tid('adm-company-sections'));
+  check(
+    'UI: company view shows every collection card',
+    d.querySelectorAll('[data-testid="adm-company-section"]').length === 12,
+  );
   const customersSection = Array.from(d.querySelectorAll('[data-testid="adm-company-section"]')).find(
     (el) => el.dataset.value === 'customers',
   );
   click(customersSection);
-  await waitFor(() => !!tid('adm-btn-add-record'));
+  await waitFor(() => !!tid('adm-btn-add-record') && !!tid('adm-db-grid'));
+  check(
+    'UI: collection records are scoped to the selected company',
+    tid('adm-db-table-name').textContent === 'Customers' &&
+      d.querySelectorAll('[data-testid="adm-db-row"]').length > 0 &&
+      Array.from(d.querySelectorAll('[data-testid="adm-db-row"]')).every(
+        (row) => row.children[1].textContent === firstCompanyId,
+      ),
+  );
   click(tid('adm-btn-add-record'));
   await waitFor(() => !!d.querySelector('[data-form="x-erp-record"]'));
   const customerForm = d.querySelector('[data-form="x-erp-record"]');
@@ -166,6 +208,43 @@ const waitFor = async (fn, ms = 20000) => {
     company_id: firstCompanyId,
   });
   check('UI: new company record is saved to MongoDB', customerSaved && !!createdCustomer);
+  r = await call('/api/data/records', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      table: 'customers',
+      record: { customer_id: 'CUST-NEW-02', company_id: firstCompanyId, name: 'New Customer' },
+    },
+  });
+  check('API: identical business record is rejected', r.status === 409);
+  r = await call('/api/data/records', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      table: 'invoices',
+      record: { invoice_id: 'INV-NEW-01', company_id: firstCompanyId, customer_id: 'CUST-NEW-01' },
+    },
+  });
+  check('API: record links to a customer in the same company', r.status === 201);
+  const deleteCustomer = Array.from(d.querySelectorAll('[data-testid="adm-db-delete"]')).find(
+    (button) => button.dataset.id === 'CUST-NEW-01',
+  );
+  check('UI: record row has a delete action', !!deleteCustomer);
+  click(deleteCustomer);
+  check('UI: record deletion asks for confirmation', !!tid('btn-confirm'));
+  click(tid('btn-confirm'));
+  const customerRemoved = await waitFor(
+    () =>
+      !Array.from(d.querySelectorAll('[data-testid="adm-db-delete"]')).some(
+        (button) => button.dataset.id === 'CUST-NEW-01',
+      ),
+  );
+  check(
+    'UI: deleting a customer removes it and dependent invoices from MongoDB',
+    customerRemoved &&
+      !(await db.collection('customers').findOne({ customer_id: 'CUST-NEW-01' })) &&
+      !(await db.collection('invoices').findOne({ invoice_id: 'INV-NEW-01' })),
+  );
   click(tid('adm-company-back'));
   await waitFor(() => !!tid('adm-company-sections'));
   click(tid('adm-company-back'));
@@ -210,6 +289,29 @@ const waitFor = async (fn, ms = 20000) => {
   check(
     'UI: deleted company is gone for other users',
     (await ask('show company C010')).dataset.answerKind !== 'db' || !last().textContent.includes('C010'),
+  );
+  r = await call('/api/data/records/companies/C030', { method: 'DELETE', token: adminToken });
+  const companyChildren = [
+    'erp_modules',
+    'chart_of_accounts',
+    'customers',
+    'vendors',
+    'items',
+    'invoices',
+    'bills',
+    'payments',
+    'journal_entries',
+    'financial_statements',
+    'budgets',
+  ];
+  check(
+    'API: deleting a company cascades to its dependent ERP records',
+    r.status === 200 &&
+      r.body.deleted.invoices > 0 &&
+      (await db.collection('companies').countDocuments({ company_id: 'C030' })) === 0 &&
+      (
+        await Promise.all(companyChildren.map((table) => db.collection(table).countDocuments({ company_id: 'C030' })))
+      ).every((count) => count === 0),
   );
 
   server.close();

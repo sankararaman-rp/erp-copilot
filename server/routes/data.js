@@ -12,6 +12,48 @@ const { ah } = require('../util');
 
 const MAX_OPS = 10000;
 
+async function collectCascadeRecords(db, metadata, table, records, collected) {
+  const tableRecords = collected[table] || (collected[table] = new Map());
+  const primaryKey = PK[table];
+  const newRecords = records.filter((record) => {
+    const id = record[primaryKey];
+    if (tableRecords.has(id)) return false;
+    tableRecords.set(id, record);
+    return true;
+  });
+  if (!newRecords.length) return;
+
+  for (const [childTable, childMetadata] of Object.entries(metadata)) {
+    for (const foreignKey of childMetadata.foreignKeys) {
+      if (foreignKey.table !== table || foreignKey.onDelete !== 'CASCADE') continue;
+      const values = [...new Set(newRecords.map((record) => record[foreignKey.targetColumn]).filter((v) => v != null))];
+      if (!values.length) continue;
+      const children = await db
+        .collection(childTable)
+        .find({ [foreignKey.column]: { $in: values } })
+        .toArray();
+      await collectCascadeRecords(db, metadata, childTable, children, collected);
+    }
+  }
+}
+
+function cascadeDeleteOrder(rootTable, metadata) {
+  const visited = new Set();
+  const order = [];
+  function visit(table) {
+    if (visited.has(table)) return;
+    visited.add(table);
+    for (const [childTable, childMetadata] of Object.entries(metadata)) {
+      if (childMetadata.foreignKeys.some((key) => key.table === table && key.onDelete === 'CASCADE')) {
+        visit(childTable);
+      }
+    }
+    order.push(table);
+  }
+  visit(rootTable);
+  return order;
+}
+
 router.get(
   '/snapshot',
   requireAuth,
@@ -86,6 +128,9 @@ router.post(
         });
       }
     }
+    for (const column of metadata.columns) {
+      if (!Object.prototype.hasOwnProperty.call(fields, column.name)) fields[column.name] = null;
+    }
 
     const db = getDb();
     for (const foreignKey of metadata.foreignKeys) {
@@ -112,17 +157,65 @@ router.post(
         fields: { [primaryKey]: 'This value is already in use' },
       });
     }
+    const duplicateFields = Object.fromEntries(Object.entries(fields).filter(([name]) => name !== primaryKey));
+    if (await db.collection(table).findOne(duplicateFields)) {
+      return res.status(409).json({
+        error: 'validation',
+        message: `An identical ${table.replace(/_/g, ' ').replace(/s$/, '')} record already exists.`,
+      });
+    }
 
     try {
       await db.collection(table).insertOne(fields);
     } catch (error) {
       if (error && error.code === 11000) {
-        return res.status(409).json({ error: 'validation', message: 'A record with this ID already exists.' });
+        const duplicatePrimaryKey = error.keyPattern && error.keyPattern[primaryKey];
+        return res.status(409).json({
+          error: 'validation',
+          message: duplicatePrimaryKey
+            ? 'A record with this ID already exists.'
+            : 'An identical record already exists.',
+        });
       }
       throw error;
     }
     await logEvent(req.user, 'erp_record_created', `${table}: ${primaryKey}=${fields[primaryKey]}`);
     res.status(201).json({ record: fields });
+  }),
+);
+
+router.delete(
+  '/records/:table/:id',
+  requireAuth,
+  requireAdmin,
+  ah(async (req, res) => {
+    const { table, id } = req.params;
+    if (!Object.prototype.hasOwnProperty.call(PK, table)) {
+      return res.status(400).json({ error: 'validation', message: 'Choose a valid ERP data section.' });
+    }
+    if (!id) return res.status(400).json({ error: 'validation', message: 'A record ID is required.' });
+
+    const db = getDb();
+    const metadata = await getTableMetadata();
+    const record = await db.collection(table).findOne({ [PK[table]]: id });
+    if (!record) {
+      return res.status(404).json({ error: 'not_found', message: 'ERP record not found.' });
+    }
+    const deleted = {};
+    const collected = {};
+    await collectCascadeRecords(db, metadata, table, [record], collected);
+    for (const childTable of cascadeDeleteOrder(table, metadata)) {
+      const ids = [...(collected[childTable] || new Map()).keys()];
+      if (!ids.length) continue;
+      const result = await db.collection(childTable).deleteMany({ [PK[childTable]]: { $in: ids } });
+      if (result.deletedCount) deleted[childTable] = result.deletedCount;
+    }
+    const totalDeleted = Object.values(deleted).reduce((total, count) => total + count, 0);
+    const detail = Object.entries(deleted)
+      .map(([name, count]) => `${name}: ${count}`)
+      .join(', ');
+    await logEvent(req.user, 'erp_record_deleted', `${table}: ${id}; deleted ${detail}`);
+    res.json({ ok: true, deleted, totalDeleted });
   }),
 );
 

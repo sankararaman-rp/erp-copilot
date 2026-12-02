@@ -40,6 +40,7 @@ async function getTableMetadata() {
             table: row[2],
             column: row[3],
             targetColumn: row[4],
+            onDelete: row[6],
           })),
         };
       }
@@ -65,18 +66,35 @@ async function readSqlData() {
   return out;
 }
 
+async function ensureCollectionIndexes(collection, table, columns) {
+  const primaryKey = PK[table];
+  await collection.createIndex({ [primaryKey]: 1 }, { unique: true });
+  const uniqueFields = Object.fromEntries(
+    columns.filter((column) => column.name !== primaryKey).map((column) => [column.name, 1]),
+  );
+  if (Object.keys(uniqueFields).length) await collection.createIndex(uniqueFields, { unique: true });
+  if (table !== 'companies' && table !== 'fx_rates') await collection.createIndex({ company_id: 1 });
+}
+
 async function seedErpData(db) {
   const data = await readSqlData();
+  const metadata = await getTableMetadata();
   const counts = {};
   for (const [table, docs] of Object.entries(data)) {
     const col = db.collection(table);
     await col.deleteMany({});
     if (docs.length) await col.insertMany(docs);
-    await col.createIndex({ [PK[table]]: 1 }, { unique: true });
-    if (table !== 'companies' && table !== 'fx_rates') await col.createIndex({ company_id: 1 });
+    await ensureCollectionIndexes(col, table, metadata[table].columns);
     counts[table] = docs.length;
   }
   return counts;
+}
+
+async function ensureErpIndexes(db) {
+  const metadata = await getTableMetadata();
+  for (const table of Object.keys(PK)) {
+    await ensureCollectionIndexes(db.collection(table), table, metadata[table].columns);
+  }
 }
 
 // IDs match the browser's sample chats and agents (u-admin owns the sample agents).
@@ -158,6 +176,7 @@ async function ensureSeed(db) {
     console.log('[seed] Loading sample ERP data…');
     console.log('[seed]', await seedErpData(db));
   }
+  await ensureErpIndexes(db);
   const n = await seedUsers(db);
   if (n) console.log(`[seed] Created ${n} demo users`);
   await seedPolicy(db);
@@ -168,6 +187,7 @@ module.exports = {
   getTableMetadata,
   readSqlData,
   seedErpData,
+  ensureErpIndexes,
   seedUsers,
   seedPolicy,
   ensureSeed,

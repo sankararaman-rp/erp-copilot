@@ -30,6 +30,7 @@ class Collection {
   constructor() {
     this.docs = [];
     this.n = 0;
+    this.indexes = [];
   }
   find(f, o) {
     return new Cursor(this.docs.filter((d) => match(d, f)).map((d) => project(d, o && o.projection)));
@@ -39,6 +40,7 @@ class Collection {
     return d ? project(d, o && o.projection) : null;
   }
   async insertOne(d) {
+    this.assertUnique(d);
     this.docs.push({ _id: ++this.n, ...d });
     return { insertedId: this.n };
   }
@@ -72,11 +74,31 @@ class Collection {
   async bulkWrite(ops) {
     for (const { replaceOne: r } of ops) {
       const i = this.docs.findIndex((d) => match(d, r.filter));
-      if (i >= 0) this.docs[i] = { _id: this.docs[i]._id, ...r.replacement };
-      else this.docs.push({ _id: ++this.n, ...r.replacement });
+      const replacement = { ...(i >= 0 ? { _id: this.docs[i]._id } : { _id: ++this.n }), ...r.replacement };
+      this.assertUnique(replacement, i);
+      if (i >= 0) this.docs[i] = replacement;
+      else this.docs.push(replacement);
     }
   }
-  async createIndex() {}
+  assertUnique(candidate, ignoreIndex = -1) {
+    for (const { keys, options } of this.indexes) {
+      if (!options.unique) continue;
+      const fields = Object.keys(keys);
+      const duplicate = this.docs.some(
+        (doc, index) => index !== ignoreIndex && fields.every((field) => doc[field] === candidate[field]),
+      );
+      if (duplicate) {
+        const error = new Error('Duplicate key');
+        error.code = 11000;
+        error.keyPattern = keys;
+        throw error;
+      }
+    }
+  }
+  async createIndex(keys, options = {}) {
+    const existing = this.indexes.find((index) => JSON.stringify(index.keys) === JSON.stringify(keys));
+    if (!existing) this.indexes.push({ keys, options });
+  }
 }
 class MockDb {
   constructor() {

@@ -2781,6 +2781,30 @@ pre.sql {
 .db-tables .pop-item[aria-current='true'] {
   background: var(--surface-3);
 }
+.erp-stat-link {
+  width: 100%;
+  color: var(--text);
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.erp-stat-link:hover .erp-stat-label strong {
+  color: var(--accent);
+}
+.erp-stat-label {
+  display: flex;
+  flex: 0 0 160px;
+  flex-direction: column;
+  gap: 3px;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+}
+.erp-stat-label small {
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 0.76rem;
+}
 .erp-data-intro,
 .erp-detail-toolbar,
 .erp-section-heading {
@@ -2929,6 +2953,9 @@ pre.sql {
   }
   .erp-company-summary {
     grid-template-columns: 1fr;
+  }
+  .erp-stat-label {
+    flex-basis: 130px;
   }
 }
 /* Sign-up link and switch text */
