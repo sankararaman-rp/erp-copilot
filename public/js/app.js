@@ -9683,7 +9683,136 @@ Email,Email,Lowercase and validate format`,
     }
   });
 
-  /* =================== Init =================== */
+  /* =================== Self-service sign-up =================== */
+// Adds "Create an account" to the sign-in page. New accounts are saved in MongoDB with the User role.
+const baseViewLogin = viewLogin;
+viewLogin = function () {
+  const L = ui.login;
+  if (L.step === 'signup') return viewSignup();
+  let html = baseViewLogin();
+  if ((L.step || 'email') === 'email') {
+    html = html.replace(
+      '<button class="auth-ghost"',
+      '<p class="auth-switch" data-testid="signup-prompt">New here? <button type="button" class="link-btn" data-action="show-signup" data-testid="link-create-account">Create an account</button></p><button class="auth-ghost"',
+    );
+  }
+  return html;
+};
+
+function viewSignup() {
+  const L = ui.login;
+  const e = L.errors || {};
+  const v = L.signup || {};
+  const field = (id, name, type, label, placeholder, auto, value) =>
+    '<label for="' + id + '" class="visually-hidden">' + label + '</label>' +
+    '<input class="auth-inp' + (e[name] ? ' invalid' : '') + '" id="' + id + '" name="' + name + '" type="' + type +
+    '" placeholder="' + placeholder + '" autocomplete="' + auto + '" value="' + esc(value || '') +
+    '" aria-invalid="' + !!e[name] + '" data-testid="input-signup-' + name + '">' +
+    '<div class="err" data-testid="error-signup-' + name + '">' + esc(e[name] || '') + '</div>';
+  return (
+    '<div class="auth" data-testid="page-signup"><header class="auth-top"><span class="brand-mini auth-brand">' + logoSvg() +
+    'ERP Consultant Copilot</span></header><div class="auth-grid"><section class="auth-left">' +
+    '<h1 class="auth-h" data-testid="page-title">Create your account</h1>' +
+    '<p class="auth-sub">New accounts get the User role. An admin can change it later.</p>' +
+    '<div class="auth-card" data-testid="signup-card">' +
+    (L.banner ? '<div class="banner" role="alert" data-testid="signup-error-banner">' + esc(L.banner) + '</div>' : '') +
+    '<form data-form="auth-signup" novalidate data-testid="signup-form">' +
+    field('signup-name', 'name', 'text', 'Full name', 'Full name', 'name', v.name) +
+    field('signup-email', 'email', 'email', 'Email', 'Work email', 'email', v.email) +
+    field('signup-password', 'password', 'password', 'Password', 'Password (8+ characters, a letter and a number)', 'new-password', '') +
+    field('signup-confirm', 'confirm', 'password', 'Confirm password', 'Confirm password', 'new-password', '') +
+    '<button class="auth-primary" data-testid="btn-signup" ' + (L.loading ? 'disabled' : '') + '>' +
+    (L.loading ? 'Creating account…' : 'Create account') + '</button></form></div>' +
+    '<p class="auth-switch">Already have an account? <button type="button" class="link-btn" data-action="show-signin" data-testid="link-sign-in">Sign in</button></p>' +
+    '</section><section class="auth-art" aria-hidden="true">' + authArt() + '</section></div></div>'
+  );
+}
+
+function focusSignupError() {
+  const x = $('.auth-inp.invalid');
+  if (x) x.focus();
+}
+
+document.addEventListener(
+  'click',
+  (e) => {
+    const el = e.target.closest('[data-action="show-signup"],[data-action="show-signin"]');
+    if (!el) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const L = ui.login;
+    L.errors = {};
+    L.banner = '';
+    L.loading = false;
+    if (el.dataset.action === 'show-signup') {
+      L.signup = { email: L.email || '' };
+      L.step = 'signup';
+    } else {
+      L.step = 'email';
+    }
+    render();
+    setTimeout(() => {
+      const f = $(L.step === 'signup' ? '#signup-name' : '#login-email');
+      if (f) f.focus();
+    }, 0);
+  },
+  true,
+);
+
+document.addEventListener(
+  'submit',
+  (e) => {
+    const f = e.target;
+    if (f.dataset.form !== 'auth-signup') return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const L = ui.login;
+    if (L.loading) return;
+    const v = {
+      name: f.elements.name.value.trim(),
+      email: f.elements.email.value.trim(),
+      password: f.elements.password.value,
+      confirm: f.elements.confirm.value,
+    };
+    const errs = {};
+    if (!v.name) errs.name = 'Full name is required';
+    else if (v.name.length < 2) errs.name = 'Name must be at least 2 characters';
+    if (!v.email) errs.email = 'Email is required';
+    else if (!EMAIL_RE.test(v.email)) errs.email = 'Enter a valid email address';
+    if (!v.password) errs.password = 'Password is required';
+    else if (v.password.length < 8 || !/[a-z]/i.test(v.password) || !/\d/.test(v.password)) {
+      errs.password = 'Use at least 8 characters with a letter and a number';
+    }
+    if (!v.confirm) errs.confirm = 'Confirm your password';
+    else if (v.confirm !== v.password) errs.confirm = 'Passwords don’t match';
+    L.signup = { name: v.name, email: v.email };
+    L.errors = errs;
+    L.banner = '';
+    if (Object.keys(errs).length) {
+      render();
+      focusSignupError();
+      return;
+    }
+    L.loading = true;
+    L.remember = true;
+    render();
+    api('/api/auth/register', { method: 'POST', body: { name: v.name, email: v.email, password: v.password } })
+      .then((r) => {
+        L.loading = false;
+        L.signup = null;
+        finishLogin(r, 'Email');
+      })
+      .catch((err) => {
+        L.loading = false;
+        if (err.code === 'validation' && err.data.fields) L.errors = err.data.fields;
+        else L.banner = err.message;
+        render();
+        focusSignupError();
+      });
+  },
+  true,
+);
+/* =================== Init =================== */
   if (isFresh) {
     seedChats();
     save();

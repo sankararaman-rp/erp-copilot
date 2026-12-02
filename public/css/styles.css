@@ -2813,3 +2813,9 @@ pre.sql {
     padding-right: 16px;
   }
 }
+/* Sign-up link and switch text */
+.auth-switch {
+  margin-top: 18px;
+  color: var(--muted);
+  font-size: 0.92rem;
+}

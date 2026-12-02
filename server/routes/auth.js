@@ -2,11 +2,11 @@
 const router = require('express').Router();
 const bcrypt = require('bcryptjs');
 const { getDb } = require('../db');
-const { DEMO_SSO } = require('../config');
+const { DEMO_SSO, ALLOW_SIGNUP } = require('../config');
 const { requireAuth, publicUser, signToken } = require('../middleware/auth');
 const { logEvent } = require('../audit');
 const { getPolicy } = require('../policy');
-const { ah, EMAIL_RE } = require('../util');
+const { ah, EMAIL_RE, rid } = require('../util');
 
 const MAX_ATTEMPTS = 5;
 const LOCK_MS = 30 * 1000;
@@ -82,6 +82,61 @@ router.post(
   }),
 );
 
+// Self-service sign-up. New accounts always get the "user" role; only an admin can change it.
+router.post(
+  '/register',
+  ah(async (req, res) => {
+    if (!ALLOW_SIGNUP) {
+      return res
+        .status(403)
+        .json({ error: 'signup_disabled', message: 'Sign-up is turned off. Ask an admin to create your account.' });
+    }
+    const b = req.body || {};
+    const name = String(b.name || '').trim();
+    const email = normEmail(b.email);
+    const password = String(b.password || '');
+
+    const fields = {};
+    if (!name) fields.name = 'Full name is required';
+    else if (name.length < 2 || name.length > 60) fields.name = 'Name must be 2 to 60 characters';
+    if (!email) fields.email = 'Email is required';
+    else if (!EMAIL_RE.test(email)) fields.email = 'Enter a valid email address';
+    else if (await users().findOne({ email })) fields.email = 'An account with this email already exists. Sign in instead.';
+    if (!password) fields.password = 'Password is required';
+    else if (password.length < 8 || !/[a-z]/i.test(password) || !/\d/.test(password)) {
+      fields.password = 'Use at least 8 characters with a letter and a number';
+    }
+    if (Object.keys(fields).length) {
+      return res.status(400).json({ error: 'validation', message: 'Check the highlighted fields.', fields });
+    }
+
+    const user = {
+      id: rid('u'),
+      name,
+      email,
+      role: 'user', // never taken from the request, so nobody can sign themselves up as admin
+      provider: 'email',
+      status: 'active',
+      passwordHash: await bcrypt.hash(password, 10),
+      createdAt: Date.now(),
+      lastLogin: null,
+    };
+    try {
+      await users().insertOne(user);
+    } catch (e) {
+      if (e && e.code === 11000) {
+        return res.status(400).json({
+          error: 'validation',
+          message: 'Check the highlighted fields.',
+          fields: { email: 'An account with this email already exists. Sign in instead.' },
+        });
+      }
+      throw e;
+    }
+    await logEvent(user, 'user_registered', `${email} created an account`);
+    res.status(201).json(await loginResponse(user, 'Email'));
+  }),
+);
 // Simulated Google/Apple sign-in. Replace with real OAuth before production (see README).
 router.get(
   '/sso-accounts',

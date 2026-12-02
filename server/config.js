@@ -9,6 +9,8 @@ const config = {
   JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '12h',
   // Simulated Google/Apple sign-in for testing. Set to "false" in production.
   DEMO_SSO: (process.env.DEMO_SSO || 'true') === 'true',
+    // Lets visitors create their own account (always with the User role).
+  ALLOW_SIGNUP: (process.env.ALLOW_SIGNUP || 'true') === 'true',
   // Temporary password an admin sets with "Reset password".
   RESET_PASSWORD: process.env.RESET_PASSWORD || 'Temp@1234',
 };
