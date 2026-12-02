@@ -55,8 +55,24 @@ const waitFor = async (fn, ms = 20000) => {
     body: { verb: 'delete', deletes: { invoices: ['INV-10006'] } },
   });
   check('API: user cannot change data', r.status === 403);
+  r = await call('/api/data/records', {
+    method: 'POST',
+    token: userToken,
+    body: { table: 'companies', record: { company_id: 'C031', name: 'Unauthorized' } },
+  });
+  check('API: user cannot create ERP records', r.status === 403);
   r = await call('/api/data/snapshot', { token: userToken });
   check('API: snapshot returns 30 companies', r.status === 200 && r.body.tables.companies.length === 30);
+  const otherCompanyCustomer = await db.collection('customers').findOne({ company_id: 'C002' });
+  r = await call('/api/data/records', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      table: 'invoices',
+      record: { invoice_id: 'INV-CROSS-COMPANY', company_id: 'C001', customer_id: otherCompanyCustomer.customer_id },
+    },
+  });
+  check('API: invoice cannot reference another company customer', r.status === 400);
   r = await call('/api/users', {
     method: 'POST',
     token: adminToken,
@@ -122,6 +138,38 @@ const waitFor = async (fn, ms = 20000) => {
   submit(tid('password-form'));
   check('UI: admin console opens', await waitFor(() => !!tid('admin-layout')));
   check('UI: dashboard shows 30 companies', tid('adm-stat-companies').textContent === '30');
+  w.location.hash = '#admin-database';
+  await waitFor(() => !!tid('adm-company-grid'));
+  check(
+    'UI: ERP Data shows company cards',
+    tid('admin-nav-database').textContent.trim() === 'ERP Data' &&
+      d.querySelectorAll('[data-testid="adm-company-card"]').length === 30,
+  );
+  const firstCompany = d.querySelector('[data-testid="adm-company-card"]');
+  const firstCompanyId = firstCompany.dataset.id;
+  click(firstCompany);
+  await waitFor(() => !!tid('adm-company-sections'));
+  const customersSection = Array.from(d.querySelectorAll('[data-testid="adm-company-section"]')).find(
+    (el) => el.dataset.value === 'customers',
+  );
+  click(customersSection);
+  await waitFor(() => !!tid('adm-btn-add-record'));
+  click(tid('adm-btn-add-record'));
+  await waitFor(() => !!d.querySelector('[data-form="x-erp-record"]'));
+  const customerForm = d.querySelector('[data-form="x-erp-record"]');
+  customerForm.elements.customer_id.value = 'CUST-NEW-01';
+  customerForm.elements.name.value = 'New Customer';
+  submit(customerForm);
+  const customerSaved = await waitFor(() => !d.querySelector('[data-form="x-erp-record"]'));
+  const createdCustomer = await db.collection('customers').findOne({
+    customer_id: 'CUST-NEW-01',
+    company_id: firstCompanyId,
+  });
+  check('UI: new company record is saved to MongoDB', customerSaved && !!createdCustomer);
+  click(tid('adm-company-back'));
+  await waitFor(() => !!tid('adm-company-sections'));
+  click(tid('adm-company-back'));
+  await waitFor(() => !!tid('adm-company-grid'));
   w.location.hash = '#new';
   await waitFor(() => !!tid('page-home'));
   let m = await ask('delete invoice INV-10005');

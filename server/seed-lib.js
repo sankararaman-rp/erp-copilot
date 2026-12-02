@@ -10,12 +10,44 @@ const SQL_FILE = path.join(__dirname, '..', 'data', 'erp_copilot_mysql.sql');
 
 // CREATE TABLE statements, sent to the browser so it can build its query engine.
 let schemaCache = null;
+let tableMetadataPromise = null;
 function getSchema() {
   if (!schemaCache) {
     const text = fs.readFileSync(SQL_FILE, 'utf8');
     schemaCache = (text.match(/CREATE TABLE[\s\S]*?\);/g) || []).join('\n');
   }
   return schemaCache;
+}
+
+async function getTableMetadata() {
+  if (!tableMetadataPromise) {
+    tableMetadataPromise = (async () => {
+      const SQL = await initSqlJs();
+      const sqlite = new SQL.Database();
+      sqlite.exec(getSchema());
+      const metadata = {};
+      for (const table of Object.keys(PK)) {
+        const info = sqlite.exec(`PRAGMA table_info(${table})`)[0];
+        const foreignKeys = sqlite.exec(`PRAGMA foreign_key_list(${table})`)[0];
+        metadata[table] = {
+          columns: (info ? info.values : []).map((row) => ({
+            name: row[1],
+            type: row[2],
+            required: row[3] === 1 || row[5] === 1,
+            primaryKey: row[5] === 1,
+          })),
+          foreignKeys: (foreignKeys ? foreignKeys.values : []).map((row) => ({
+            table: row[2],
+            column: row[3],
+            targetColumn: row[4],
+          })),
+        };
+      }
+      sqlite.close();
+      return metadata;
+    })();
+  }
+  return tableMetadataPromise;
 }
 
 // Runs the SQL script in an in-memory SQLite database and returns rows per table.
@@ -131,4 +163,13 @@ async function ensureSeed(db) {
   await seedPolicy(db);
 }
 
-module.exports = { getSchema, readSqlData, seedErpData, seedUsers, seedPolicy, ensureSeed, DEMO_USERS };
+module.exports = {
+  getSchema,
+  getTableMetadata,
+  readSqlData,
+  seedErpData,
+  seedUsers,
+  seedPolicy,
+  ensureSeed,
+  DEMO_USERS,
+};

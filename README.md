@@ -5,8 +5,9 @@ database (30 companies, 13 collections, ~4,000 records) stored in **MongoDB**.
 
 - **Backend:** Node.js + Express, MongoDB driver, JWT sign-in, bcrypt password hashes
 - **Frontend:** plain HTML/CSS/JavaScript in `public/` (no build step)
-- **Database chat:** the browser loads a snapshot from MongoDB into an in-browser SQL engine
-  (sql.js), so Chat answers questions with SQL. Admin deletes/updates are sent back to MongoDB.
+- **ERP Data:** the sample rows in `data/erp_copilot_mysql.sql` are imported into MongoDB.
+  The admin console shows companies as cards, opens company-specific collections, and saves
+  newly created records directly to MongoDB. Chat uses a fresh snapshot from MongoDB for SQL queries.
 
 ## Project structure
 
@@ -17,7 +18,7 @@ erp-copilot/
 │  ├─ app.js              Express app: /api routes + static files
 │  ├─ config.js           Environment variables
 │  ├─ db.js               MongoDB connection
-│  ├─ seed-lib.js         Loads data/erp_copilot_mysql.sql and demo users into MongoDB
+│  ├─ seed-lib.js         Imports data/erp_copilot_mysql.sql and demo users into MongoDB
 │  ├─ erp.js              Collection names and primary keys
 │  ├─ audit.js            Audit log writer
 │  ├─ policy.js           User-role permissions
@@ -25,7 +26,7 @@ erp-copilot/
 │  └─ routes/
 │     ├─ auth.js          Sign-in, simulated Google/Apple, /me
 │     ├─ users.js         User management (admin)
-│     ├─ data.js          Database snapshot + admin changes
+│     ├─ data.js          ERP snapshot, record creation + admin changes
 │     └─ admin.js         Audit log, permissions, restore sample data
 ├─ public/
 │  ├─ index.html
@@ -57,6 +58,10 @@ cp .env.example .env        # Windows: copy .env.example .env
 npm run seed                # loads ERP data and demo users
 npm run dev                 # http://localhost:3000
 ```
+
+The server imports the sample ERP rows automatically when the MongoDB `companies`
+collection is empty. `npm run seed` reimports the SQL sample data and **replaces all
+existing ERP collection rows**; use it only when you intend to reset that data.
 
 In VS Code you can also press **F5** and pick **Start server**, or run tasks from
 **Terminal › Run Task**. With Docker only: `docker compose up --build`.
@@ -92,6 +97,7 @@ with `docker compose up -d`.
 | POST | /api/auth/sso | anyone | Simulated Google/Apple sign-in |
 | GET | /api/auth/me | signed in | Current user and permissions |
 | GET | /api/data/snapshot | signed in | All ERP collections |
+| POST | /api/data/records | admin | Create a validated ERP record in MongoDB |
 | POST | /api/data/changes | admin | Apply deletes/upserts confirmed in Chat |
 | GET/POST | /api/users | admin | List / create users |
 | PATCH/DELETE | /api/users/:id | admin | Edit role, name, status / delete |
@@ -105,8 +111,8 @@ Send `Authorization: Bearer <token>` on protected routes.
 ## Tests
 
 `npm test` starts the server on an in-memory database and checks the API, sign-in, roles,
-admin deletes landing in the database, and user restrictions. Manual cases are in
-`docs/ERP_Copilot_Test_Cases.xlsx`.
+ERP record creation landing in MongoDB, admin changes, and user restrictions. Manual cases are
+in `docs/ERP_Copilot_Test_Cases.xlsx`.
 
 ## Before real production use
 

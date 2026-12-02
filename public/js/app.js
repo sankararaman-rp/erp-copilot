@@ -6634,7 +6634,7 @@ Email,Email,Lowercase and validate format`,
       '<span class="pill ' +
       (isAdmin() ? 'role-admin' : '') +
       '" data-testid="db-access">' +
-      (isAdmin() ? 'Database: read and write' : 'Database: read only') +
+      (isAdmin() ? 'ERP Data: read and write' : 'ERP Data: read only') +
       '</span>'
     );
   }
@@ -8130,20 +8130,45 @@ Email,Email,Lowercase and validate format`,
   }
 
   /* =================== Admin console =================== */
-  ui.adm = { uq: '', urole: 'all', ustatus: 'all', table: 'companies', page: 0, dq: '', aq: '', aaction: 'all' };
+  ui.adm = {
+    uq: '',
+    urole: 'all',
+    ustatus: 'all',
+    table: 'companies',
+    company: null,
+    page: 0,
+    dq: '',
+    aq: '',
+    aaction: 'all',
+  };
+  const ERP_DATA_LABELS = {
+    companies: 'Companies',
+    erp_modules: 'ERP Modules',
+    chart_of_accounts: 'Chart of Accounts',
+    customers: 'Customers',
+    vendors: 'Vendors',
+    items: 'Items',
+    invoices: 'Invoices',
+    bills: 'Bills',
+    payments: 'Payments',
+    journal_entries: 'Journal Entries',
+    financial_statements: 'Financial Statements',
+    budgets: 'Budgets',
+    fx_rates: 'Exchange Rates',
+  };
   function roleMatrix() {
     const y = '<span class="ok">✓</span>',
       no = '<span class="muted">–</span>';
     const rows = [
       ['Chat with client agents', y, y],
-      ['Query the company database in Chat', 'Read and write, with confirmation', 'Read only'],
-      ['Delete or update database rows', 'Only through a Chat prompt', no],
+      ['Query ERP data in Chat', 'Read and write, with confirmation', 'Read only'],
+      ['Delete or update ERP records', 'Only through a Chat prompt', no],
       ['Create agents', y, state.policy.allowAgentCreate ? y : 'Turned off'],
       ['Delete agents', 'Any agent', 'Own agents only'],
       ['Upload documents', y, state.policy.allowUploads ? y : 'Turned off'],
       ['Nova Live AI', y, state.policy.allowLive ? y : 'Turned off'],
       ['Manage users', y, no],
-      ['Browse database tables (read-only)', y, no],
+      ['Browse ERP data', y, no],
       ['View audit log', y, no],
       ['Reset demo data', y, no],
     ];
@@ -8174,6 +8199,171 @@ Email,Email,Lowercase and validate format`,
         (A.ustatus === 'all' || u.status === A.ustatus),
     );
   }
+  function viewAdminErpData() {
+    const A = ui.adm;
+    if (!DB) return '<div class="empty"><h2>ERP data unavailable</h2><p>' + esc(dbError) + '</p></div>';
+    if (!TABLES.includes(A.table)) A.table = 'companies';
+
+    let company = null;
+    if (A.company) {
+      const result = dbq('SELECT * FROM companies WHERE company_id = ?', [A.company]);
+      if (result.rows[0]) company = Object.fromEntries(result.cols.map((column, i) => [column, result.rows[0][i]]));
+      else {
+        A.company = null;
+        A.table = 'companies';
+      }
+    }
+
+    if (!A.company && A.table !== 'fx_rates') {
+      const companies = dbq(
+        'SELECT company_id,name,industry,country,city,currency,implementation_status FROM companies ORDER BY name',
+      );
+      return (
+        '<section class="card erp-data-intro"><div><h2>Companies</h2><p class="card-sub">Select a company to browse its ERP records. New records are saved to MongoDB.</p></div><button class="btn primary" data-action="adm-add-record" data-table="companies" data-testid="adm-btn-add-company">' +
+        icon('plus', 'sm') +
+        'Add company</button></section><div class="erp-company-grid" data-testid="adm-company-grid">' +
+        companies.rows
+          .map(
+            (row) =>
+              '<button class="card erp-company-card" data-action="adm-company" data-id="' +
+              esc(row[0]) +
+              '" data-testid="adm-company-card"><span class="erp-company-top"><strong>' +
+              esc(row[1]) +
+              '</strong><span class="badge">' +
+              esc(row[0]) +
+              '</span></span><span class="muted">' +
+              esc([row[2], row[4], row[3]].filter(Boolean).join(' · ')) +
+              '</span><span class="erp-company-bottom"><span>' +
+              esc(row[5] || '—') +
+              '</span><span class="pill">' +
+              esc(row[6] || 'No status') +
+              '</span></span></button>',
+          )
+          .join('') +
+        '<button class="card erp-company-card erp-global-card" data-action="adm-global-table" data-value="fx_rates" data-testid="adm-fx-card"><span class="erp-company-top"><strong>Exchange Rates</strong><span class="badge">' +
+        dbq1('SELECT COUNT(*) FROM fx_rates') +
+        '</span></span><span class="muted">Global reference data</span><span class="erp-company-bottom"><span>FX rates</span><span class="pill">Open data</span></span></button></div>'
+      );
+    }
+
+    if (A.company && A.table === 'companies') {
+      const fields = [
+        'industry',
+        'country',
+        'city',
+        'currency',
+        'fiscal_year_start',
+        'erp_system',
+        'legacy_system',
+        'implementation_status',
+        'go_live_date',
+        'employees',
+        'subsidiaries',
+        'contact_email',
+      ];
+      const sections = TABLES.filter((table) => table !== 'companies' && table !== 'fx_rates');
+      return (
+        '<div class="toolbar erp-detail-toolbar"><button class="btn" data-action="adm-company-back" data-testid="adm-company-back">' +
+        icon('left', 'sm') +
+        'All companies</button><span class="spacer"></span><span class="badge">' +
+        esc(company.company_id) +
+        '</span></div><section class="card erp-company-summary"><div><h2>' +
+        esc(company.name) +
+        '</h2><p class="card-sub">' +
+        esc([company.industry, company.city, company.country].filter(Boolean).join(' · ')) +
+        '</p></div><div class="erp-company-fields">' +
+        fields
+          .map(
+            (field) =>
+              '<div><small>' +
+              esc(field.replace(/_/g, ' ')) +
+              '</small><strong>' +
+              esc(fmtCell(company[field])) +
+              '</strong></div>',
+          )
+          .join('') +
+        '</div></section><div class="erp-section-heading"><div><h2>Company data</h2><p class="card-sub">Choose a collection to view records for this company.</p></div></div><div class="erp-collection-grid" data-testid="adm-company-sections">' +
+        sections
+          .map((table) => {
+            const count = dbq1('SELECT COUNT(*) FROM ' + table + ' WHERE company_id = ?', [A.company]);
+            return (
+              '<button class="card erp-collection-card" data-action="adm-company-table" data-value="' +
+              table +
+              '" data-testid="adm-company-section"><span><strong>' +
+              esc(ERP_DATA_LABELS[table]) +
+              '</strong><span class="badge">' +
+              count +
+              '</span></span><small>View company records</small></button>'
+            );
+          })
+          .join('') +
+        '</div>'
+      );
+    }
+
+    const table = A.table;
+    const columns = dbq('PRAGMA table_info(' + table + ')').rows;
+    const filters = table === 'fx_rates' ? [] : ['company_id = ?'];
+    const params = table === 'fx_rates' ? [] : [A.company];
+    if (A.dq.trim()) {
+      filters.push('(' + columns.map((column) => 'CAST(' + column[1] + ' AS TEXT) LIKE ?').join(' OR ') + ')');
+      columns.forEach(() => params.push('%' + A.dq.trim() + '%'));
+    }
+    const where = filters.length ? ' WHERE ' + filters.join(' AND ') : '';
+    const total = dbq1('SELECT COUNT(*) FROM ' + table + where, params);
+    const pages = Math.max(1, Math.ceil(total / 25));
+    if (A.page >= pages) A.page = pages - 1;
+    const data = dbq('SELECT * FROM ' + table + where + ' LIMIT 25 OFFSET ' + A.page * 25, params);
+    const backLabel = table === 'fx_rates' ? 'ERP Data' : company.name;
+    return (
+      '<div class="toolbar erp-detail-toolbar"><button class="btn" data-action="adm-company-back" data-testid="adm-company-back">' +
+      icon('left', 'sm') +
+      'Back to ' +
+      esc(backLabel) +
+      '</button><h2 data-testid="adm-db-table-name">' +
+      esc(ERP_DATA_LABELS[table]) +
+      '</h2><span class="spacer"></span><button class="btn primary" data-action="adm-add-record" data-table="' +
+      table +
+      '" data-testid="adm-btn-add-record">' +
+      icon('plus', 'sm') +
+      'Add record</button></div>' +
+      (table === 'fx_rates'
+        ? '<p class="card-sub">Global exchange-rate reference data.</p>'
+        : '<p class="card-sub erp-company-context">Records for ' +
+          esc(company.name) +
+          ' (' +
+          esc(company.company_id) +
+          ').</p>') +
+      '<section class="card erp-records-card"><div class="toolbar"><input class="inp grow" type="search" id="adm-dq" placeholder="Search any column" value="' +
+      esc(A.dq) +
+      '" data-testid="adm-db-search" aria-label="Search rows"><span class="count" data-testid="adm-db-row-count">' +
+      plural(total, 'record') +
+      '</span><button class="btn sm" data-action="adm-page" data-value="-1" data-testid="adm-db-prev" ' +
+      (A.page <= 0 ? 'disabled' : '') +
+      '>Previous</button><span class="count" data-testid="adm-db-page">Page ' +
+      (A.page + 1) +
+      ' of ' +
+      pages +
+      '</span><button class="btn sm" data-action="adm-page" data-value="1" data-testid="adm-db-next" ' +
+      (A.page >= pages - 1 ? 'disabled' : '') +
+      '>Next</button></div><div class="table-wrap"><table class="tbl dense" data-testid="adm-db-grid"><thead><tr>' +
+      data.cols.map((column) => '<th>' + esc(column.replace(/_/g, ' ')) + '</th>').join('') +
+      '</tr></thead><tbody>' +
+      data.rows
+        .map(
+          (row) =>
+            '<tr data-testid="adm-db-row">' +
+            row.map((value) => '<td>' + esc(fmtCell(value)) + '</td>').join('') +
+            '</tr>',
+        )
+        .join('') +
+      '</tbody></table></div>' +
+      (data.rows.length
+        ? ''
+        : '<div class="empty" data-testid="adm-db-empty" style="margin-top:10px">No records match.</div>') +
+      '</section>'
+    );
+  }
   function viewAdmin(r) {
     const tab = r.tab,
       u = me();
@@ -8181,7 +8371,7 @@ Email,Email,Lowercase and validate format`,
       ['dashboard', 'Dashboard', 'chart', 'admin'],
       ['users', 'Users', 'user', 'admin-users'],
       ['agents', 'Agents', 'bot', 'admin-agents'],
-      ['database', 'Database', 'book', 'admin-database'],
+      ['database', 'ERP Data', 'book', 'admin-database'],
       ['audit', 'Audit log', 'list', 'admin-audit'],
       ['settings', 'Settings', 'sliders', 'admin-settings'],
     ];
@@ -8207,10 +8397,10 @@ Email,Email,Lowercase and validate format`,
         state.chats.length +
         '</b><span>Chats, all users</span></div><div class="stat"><b data-testid="adm-stat-companies">' +
         (DB ? dbq1('SELECT COUNT(*) FROM companies') : 0) +
-        '</b><span>Companies in database</span></div><div class="stat"><b data-testid="adm-stat-rows">' +
+        '</b><span>Companies</span></div><div class="stat"><b data-testid="adm-stat-rows">' +
         total.toLocaleString('en-US') +
-        '</b><span>Database rows</span></div></div>' +
-        '<div class="two"><section class="card"><h2>Database tables</h2><div class="list-rows" style="margin-top:8px" data-testid="adm-table-sizes">' +
+        '</b><span>ERP records</span></div></div>' +
+        '<div class="two"><section class="card"><h2>ERP data collections</h2><div class="list-rows" style="margin-top:8px" data-testid="adm-table-sizes">' +
         rows
           .map(
             (x) =>
@@ -8351,91 +8541,8 @@ Email,Email,Lowercase and validate format`,
         (state.agents.length ? '' : '<div class="empty">No agents.</div>') +
         '</section>';
     } else if (tab === 'database') {
-      title = 'Database';
-      const A = ui.adm;
-      if (!TABLES.includes(A.table)) A.table = 'companies';
-      if (!DB) body = '<div class="empty"><h2>Database unavailable</h2><p>' + esc(dbError) + '</p></div>';
-      else {
-        const cols = dbq('PRAGMA table_info(' + A.table + ')').rows;
-        const q = A.dq.trim();
-        const where = q ? ' WHERE ' + cols.map((c) => 'CAST(' + c[1] + ' AS TEXT) LIKE ?').join(' OR ') : '';
-        const params = q ? cols.map(() => '%' + q + '%') : [];
-        const total = dbq1('SELECT COUNT(*) FROM ' + A.table + where, params);
-        const pages = Math.max(1, Math.ceil(total / 25));
-        if (A.page >= pages) A.page = pages - 1;
-        const data = dbq('SELECT * FROM ' + A.table + where + ' LIMIT 25 OFFSET ' + A.page * 25, params);
-        const ex = {
-          invoices: 'delete invoice ',
-          bills: 'delete bill ',
-          customers: 'delete customer ',
-          vendors: 'delete vendor ',
-          items: 'delete item ',
-          companies: 'delete company ',
-          payments: 'delete payment ',
-          journal_entries: 'delete journal ',
-          erp_modules: 'delete module ',
-          budgets: 'delete budget ',
-          financial_statements: 'delete statement ',
-        };
-        const example =
-          ex[A.table] && data.rows[0] ? ex[A.table] + data.rows[0][0] : '/sql SELECT * FROM ' + A.table + ' LIMIT 10';
-        body =
-          '<div class="banner info" data-testid="adm-db-readonly">' +
-          icon('shield', 'sm') +
-          ' <span><b>Read-only view.</b> The admin console can’t delete or edit database rows. To change data, give a prompt in Chat, for example “' +
-          esc(example) +
-          '”. You’ll be asked to confirm before anything changes.</span><button class="btn sm" data-action="adm-try-chat" data-value="' +
-          esc(example) +
-          '" data-testid="adm-btn-try-chat">Try it in Chat</button></div>' +
-          '<div class="db-grid"><nav class="card db-tables" data-testid="adm-db-tables">' +
-          TABLES.map(
-            (t) =>
-              '<button class="pop-item" data-action="adm-table" data-value="' +
-              t +
-              '" aria-current="' +
-              (t === A.table) +
-              '" data-testid="adm-db-table"><span class="pi-text" style="font-family:var(--mono);font-size:.86rem">' +
-              t +
-              '</span><span class="badge">' +
-              dbq1('SELECT COUNT(*) FROM ' + t) +
-              '</span></button>',
-          ).join('') +
-          '</nav>' +
-          '<section class="card" style="min-width:0"><div class="toolbar"><h2 style="font-family:var(--mono)" data-testid="adm-db-table-name">' +
-          A.table +
-          '</h2><input class="inp grow" type="search" id="adm-dq" placeholder="Search any column" value="' +
-          esc(A.dq) +
-          '" data-testid="adm-db-search" aria-label="Search rows"><span class="count" data-testid="adm-db-row-count">' +
-          plural(total, 'row') +
-          '</span>' +
-          '<button class="btn sm" data-action="adm-page" data-value="-1" data-testid="adm-db-prev" ' +
-          (A.page <= 0 ? 'disabled' : '') +
-          '>Previous</button><span class="count" data-testid="adm-db-page">Page ' +
-          (A.page + 1) +
-          ' of ' +
-          pages +
-          '</span><button class="btn sm" data-action="adm-page" data-value="1" data-testid="adm-db-next" ' +
-          (A.page >= pages - 1 ? 'disabled' : '') +
-          '>Next</button></div>' +
-          '<div class="table-wrap"><table class="tbl dense" data-testid="adm-db-grid"><thead><tr>' +
-          data.cols.map((c) => '<th>' + esc(c) + '</th>').join('') +
-          '</tr></thead><tbody>' +
-          data.rows
-            .map(
-              (rw) =>
-                '<tr data-testid="adm-db-row">' + rw.map((v) => '<td>' + esc(fmtCell(v)) + '</td>').join('') + '</tr>',
-            )
-            .join('') +
-          '</tbody></table></div>' +
-          (data.rows.length
-            ? ''
-            : '<div class="empty" data-testid="adm-db-empty" style="margin-top:10px">No rows match.</div>') +
-          '<details class="sqlbox" style="margin-top:12px" data-testid="adm-db-schema"><summary>Schema</summary><pre class="sql">' +
-          esc(
-            cols.map((c) => c[1] + ' ' + c[2] + (c[5] ? ' PRIMARY KEY' : '') + (c[3] ? ' NOT NULL' : '')).join('\n'),
-          ) +
-          '</pre></details></section></div>';
-      }
+      title = 'ERP Data';
+      body = viewAdminErpData();
     } else if (tab === 'audit') {
       title = 'Audit log';
       const A = ui.adm;
@@ -8500,13 +8607,13 @@ Email,Email,Lowercase and validate format`,
         sw('allowUploads', 'Allow document uploads', 'Users can upload files and add text to knowledge bases.') +
         sw('allowAgentCreate', 'Allow agent creation', 'Users can create their own agents.') +
         '</section>' +
-        '<section class="card"><h2>Database</h2><p class="card-sub">A SQLite database with ' +
+        '<section class="card"><h2>ERP Data</h2><p class="card-sub">ERP records are stored in MongoDB. Chat queries use a fresh server snapshot across ' +
         TABLES.length +
-        ' tables runs in this browser. The same schema is available as a MySQL script.</p><div class="ac-actions" style="margin-top:12px"><button class="btn" data-action="adm-export-sql" data-testid="adm-btn-export-sql">' +
+        ' collections.</p><div class="ac-actions" style="margin-top:12px"><button class="btn" data-action="adm-export-sql" data-testid="adm-btn-export-sql">' +
         icon('download', 'sm') +
         'Export current data as SQL</button><button class="btn danger-text" data-action="adm-restore-db" data-testid="adm-btn-restore-db">' +
         icon('refresh', 'sm') +
-        'Restore sample database</button></div></section>' +
+        'Restore sample ERP data</button></div></section>' +
         '<section class="card"><h2>Workspace data</h2><p class="card-sub">Restores sample agents, documents, chats, users and schedules.</p><div class="ac-actions" style="margin-top:12px"><button class="btn danger-text" data-action="reset-data" data-testid="adm-btn-reset-data">Reset demo data</button></div></section></div>';
     }
     return (
@@ -8637,6 +8744,121 @@ Email,Email,Lowercase and validate format`,
         '</div><div class="modal-foot"><button type="button" class="btn" data-action="close-modal" data-testid="btn-cancel">Cancel</button><button class="btn primary" data-testid="adm-btn-save-user">' +
         (m.id ? 'Save changes' : 'Add user') +
         '</button></div></form>'
+      );
+    }
+    if (m.type === 'x-erp-record') {
+      const table = TABLES.includes(m.table) ? m.table : 'companies';
+      const cols = dbq('PRAGMA table_info(' + table + ')').rows;
+      const foreignKeys = dbq('PRAGMA foreign_key_list(' + table + ')').rows;
+      const inputs = cols
+        .map((column) => {
+          const name = column[1];
+          const type = String(column[2] || '').toUpperCase();
+          const required = column[3] === 1 || column[5] === 1;
+          const value = v[name] !== undefined ? v[name] : name === 'company_id' && m.companyId ? m.companyId : '';
+          const id = 'erp-record-' + name;
+          const label = name.replace(/_/g, ' ');
+          const fieldMessage = fieldErr(e, name, 'erp-record-error-' + name);
+          const foreignKey = foreignKeys.find((key) => key[3] === name);
+          if (foreignKey) {
+            const target = foreignKey[2];
+            const targetKey = foreignKey[4];
+            const targetCols = dbq('PRAGMA table_info(' + target + ')').rows;
+            const displayColumn =
+              targetCols.find((targetCol) => ['name', 'account_name', 'module_name', 'sku'].includes(targetCol[1])) ||
+              targetCols.find((targetCol) => targetCol[1] !== targetKey && targetCol[1] !== 'company_id');
+            const displayKey = displayColumn ? displayColumn[1] : targetKey;
+            const scoped = m.companyId && targetCols.some((targetCol) => targetCol[1] === 'company_id');
+            const choices = dbq(
+              'SELECT ' +
+                targetKey +
+                ', ' +
+                displayKey +
+                ' FROM ' +
+                target +
+                (scoped ? ' WHERE company_id = ?' : '') +
+                ' ORDER BY ' +
+                displayKey,
+              scoped ? [m.companyId] : [],
+            ).rows;
+            return (
+              '<label class="lbl" for="' +
+              id +
+              '">' +
+              esc(label) +
+              (required ? ' <span class="opt">Required</span>' : '') +
+              '</label><select class="inp' +
+              (e[name] ? ' invalid' : '') +
+              '" id="' +
+              id +
+              '" name="' +
+              esc(name) +
+              '" aria-describedby="erp-record-error-' +
+              esc(name) +
+              '" data-testid="erp-record-field-' +
+              esc(name) +
+              '"><option value="">Select ' +
+              esc(label) +
+              '</option>' +
+              choices
+                .map(
+                  (choice) =>
+                    '<option value="' +
+                    esc(choice[0]) +
+                    '"' +
+                    (String(value) === String(choice[0]) ? ' selected' : '') +
+                    '>' +
+                    esc(choice[0] + ' — ' + choice[1]) +
+                    '</option>',
+                )
+                .join('') +
+              '</select>' +
+              fieldMessage
+            );
+          }
+          const inputType = type === 'DATE' ? 'date' : /^(INTEGER|REAL|NUMERIC|DECIMAL)/.test(type) ? 'number' : 'text';
+          const step = /^INTEGER/.test(type) ? '1' : 'any';
+          const maxLength = (type.match(/VARCHAR\((\d+)\)/) || [])[1];
+          return (
+            '<label class="lbl" for="' +
+            id +
+            '">' +
+            esc(label) +
+            (required ? ' <span class="opt">Required</span>' : '') +
+            '</label><input class="inp' +
+            (e[name] ? ' invalid' : '') +
+            '" id="' +
+            id +
+            '" name="' +
+            esc(name) +
+            '" type="' +
+            inputType +
+            '" ' +
+            (inputType === 'number' ? 'step="' + step + '" ' : '') +
+            (maxLength ? 'maxlength="' + maxLength + '" ' : '') +
+            'value="' +
+            esc(value) +
+            '" ' +
+            (name === 'company_id' && m.companyId ? 'readonly ' : '') +
+            'aria-describedby="erp-record-error-' +
+            esc(name) +
+            '" data-testid="erp-record-field-' +
+            esc(name) +
+            '">' +
+            fieldMessage
+          );
+        })
+        .join('');
+      return (
+        '<form data-form="x-erp-record" data-table="' +
+        table +
+        '" novalidate>' +
+        mHead('Add ' + (ERP_DATA_LABELS[table] || table).replace(/s$/, '').toLowerCase()) +
+        '<div class="modal-body erp-record-form">' +
+        '<p class="card-sub">This record will be saved to MongoDB.</p>' +
+        (m.banner ? '<div class="banner" role="alert">' + esc(m.banner) + '</div>' : '') +
+        inputs +
+        '</div><div class="modal-foot"><button type="button" class="btn" data-action="close-modal" data-testid="btn-cancel">Cancel</button><button class="btn primary" data-testid="adm-btn-save-record">Save record</button></div></form>'
       );
     }
     return '';
@@ -8839,8 +9061,45 @@ Email,Email,Lowercase and validate format`,
         );
         break;
       }
-      case 'adm-table':
+      case 'adm-company':
+        ui.adm.company = id;
+        ui.adm.table = 'companies';
+        ui.adm.page = 0;
+        ui.adm.dq = '';
+        render();
+        break;
+      case 'adm-company-back':
+        if (ui.adm.company && ui.adm.table !== 'companies') ui.adm.table = 'companies';
+        else {
+          ui.adm.company = null;
+          ui.adm.table = 'companies';
+        }
+        ui.adm.page = 0;
+        ui.adm.dq = '';
+        render();
+        break;
+      case 'adm-company-table':
         ui.adm.table = val;
+        ui.adm.page = 0;
+        ui.adm.dq = '';
+        render();
+        break;
+      case 'adm-global-table':
+        ui.adm.company = null;
+        ui.adm.table = val;
+        ui.adm.page = 0;
+        ui.adm.dq = '';
+        render();
+        break;
+      case 'adm-add-record':
+        openModal({
+          type: 'x-erp-record',
+          table: el.dataset.table,
+          companyId: el.dataset.table === 'companies' ? null : ui.adm.company,
+          values: {},
+          errors: {},
+        });
+        break;
         ui.adm.page = 0;
         ui.adm.dq = '';
         render();
@@ -8870,11 +9129,11 @@ Email,Email,Lowercase and validate format`,
         );
         break;
       case 'adm-export-sql':
-        if (DB) saveFile('erp_copilot_export.sql', sqlDump(), 'Database exported as SQL');
+        if (DB) saveFile('erp_copilot_export.sql', sqlDump(), 'ERP data exported as SQL');
         break;
       case 'adm-restore-db':
         confirmBox(
-          'Restore sample database?',
+          'Restore sample ERP data?',
           'Every company, invoice and financial record returns to the original sample data. Changes made through Chat will be lost.',
           'Restore database',
           true,
@@ -9482,7 +9741,7 @@ Email,Email,Lowercase and validate format`,
         case 'adm-restore-db':
           take();
           confirmBox(
-            'Restore sample database?',
+            'Restore sample ERP data?',
             'Every company, invoice and financial record in MongoDB returns to the original sample data for all users. Changes made through Chat will be lost.',
             'Restore database',
             true,
@@ -9531,10 +9790,40 @@ Email,Email,Lowercase and validate format`,
     (e) => {
       const f = e.target,
         kind = f.dataset.form;
-      if (!['auth-email', 'auth-pw', 'x-sso-email', 'x-user'].includes(kind)) return;
+      if (!['auth-email', 'auth-pw', 'x-sso-email', 'x-user', 'x-erp-record'].includes(kind)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       const L = ui.login;
+
+      if (kind === 'x-erp-record') {
+        const m = ui.modal;
+        const record = {};
+        Array.from(f.elements).forEach((field) => {
+          if (field.name) record[field.name] = field.value;
+        });
+        m.values = record;
+        m.errors = {};
+        m.banner = '';
+        api('/api/data/records', { method: 'POST', body: { table: f.dataset.table, record } })
+          .then(async () => {
+            closeModal();
+            try {
+              await loadSnapshot();
+              await refreshAdminData();
+              render();
+              toast('Record saved to MongoDB');
+            } catch (err) {
+              render();
+              toast('Record was saved, but ERP data could not be refreshed: ' + err.message, 'error');
+            }
+          })
+          .catch((err) => {
+            m.errors = (err.data && err.data.fields) || {};
+            m.banner = err.message;
+            renderModal();
+          });
+        return;
+      }
 
       if (kind === 'auth-email') {
         const email = f.elements.email.value.trim();
