@@ -530,6 +530,13 @@ const waitFor = async (fn, ms = 20000) => {
   if (mention) click(tid('company-mention-item'));
   check('UI: #company mention inserts the company name', mention && /Globex Retail/.test(tid('input-message').value));
   check('UI: palette button is shown', !!tid('btn-open-palette'));
+  tid('input-message').value = '';
+  tid('input-message').dispatchEvent(new w.Event('input', { bubbles: true }));
+  m = await ask('Hi, whats the weather today in Chennai?');
+  check(
+    'UI: live questions on Nova Local explain that Nova Live web search is needed',
+    m.dataset.answerKind === 'info' && /Nova Live/.test(m.textContent),
+  );
   await db.collection('auth_oauth_tickets').insertOne({
     ticket: 'oauth-ui-enrollment-test',
     type: 'signup',

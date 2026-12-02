@@ -1,7 +1,8 @@
 // /api/ai – Nova Live answers from an open-source LLM through any OpenAI-compatible
 // chat-completions endpoint (Groq, OpenRouter, Together, Ollama, …). The API key stays on the server.
 //   GET  /status    signed in: is Nova Live configured and allowed for this user?
-//   POST /complete  signed in: stream an answer (NDJSON lines), or return JSON when `json` is set
+//   POST /complete  signed in: stream an answer (NDJSON lines), or return JSON when `json` is set.
+//                   `web: true` lets the model search the web (Groq gpt-oss browser_search) for live facts.
 const router = require('express').Router();
 const config = require('../config');
 const { requireAuth } = require('../middleware/auth');
@@ -41,7 +42,17 @@ function upstreamCode(status) {
   return 'upstream_error';
 }
 
-async function callModel({ prompt, tier, json, stream, signal }) {
+// Web search runs on the provider's side. Groq offers it for its gpt-oss models; AI_WEB_SEARCH=off disables it.
+function webSearchAvailable() {
+  if (config.AI_WEB_SEARCH === 'off') return false;
+  if (config.AI_WEB_SEARCH === 'on') return true;
+  return /groq\.com/.test(config.AI_BASE_URL) && /gpt-oss/.test(config.AI_MODEL);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function callModel({ prompt, tier, json, stream, signal, web }) {
+  const useWeb = !!web && !json && webSearchAvailable();
   const body = {
     model: config.AI_MODEL,
     max_tokens: MAX_TOKENS[tier] || MAX_TOKENS.default,
@@ -52,21 +63,35 @@ async function callModel({ prompt, tier, json, stream, signal }) {
         role: 'system',
         content: json
           ? 'You translate questions into SQLite. Reply with a single JSON object only, no prose and no code fences.'
-          : 'You are Nova, an assistant for ERP migration consultants. Answer clearly and concisely in Markdown.',
+          : useWeb
+            ? 'You are Nova, an assistant for ERP migration consultants. You can search the web: always search for anything that changes over time (weather, news, prices, rates, scores, dates, schedules) instead of guessing, then answer clearly and concisely in Markdown and name the sources you used.'
+            : 'You are Nova, an assistant for ERP migration consultants. Answer clearly and concisely in Markdown.',
       },
       { role: 'user', content: prompt },
     ],
     ...(json ? { response_format: { type: 'json_object' } } : {}),
+    ...(useWeb ? { tools: [{ type: 'browser_search' }] } : {}),
   };
-  const res = await fetch(config.AI_BASE_URL.replace(/\/+$/, '') + '/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(config.AI_API_KEY ? { Authorization: 'Bearer ' + config.AI_API_KEY } : {}),
-    },
-    body: JSON.stringify(body),
-    signal,
-  });
+  const send = () =>
+    fetch(config.AI_BASE_URL.replace(/\/+$/, '') + '/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(config.AI_API_KEY ? { Authorization: 'Bearer ' + config.AI_API_KEY } : {}),
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+  let res = await send();
+  // Free tiers have small per-minute token limits; wait briefly and retry once when told to.
+  if (res.status === 429) {
+    const wait = Number(res.headers.get('retry-after'));
+    if (Number.isFinite(wait) && wait > 0 && wait <= 12) {
+      await res.text().catch(() => '');
+      await sleep(wait * 1000 + 250);
+      res = await send();
+    }
+  }
   if (!res.ok) {
     const detail = await res.text().catch(() => '');
     const error = new Error(`LLM request failed (${res.status}): ${detail.slice(0, 300)}`);
@@ -104,10 +129,32 @@ async function* streamDeltas(res) {
         throw error;
       }
       const delta = chunk.choices && chunk.choices[0] && chunk.choices[0].delta;
-      if (delta && typeof delta.content === 'string' && delta.content) yield delta.content;
+      if (delta && Array.isArray(delta.executed_tools)) yield { tools: delta.executed_tools };
+      if (delta && typeof delta.content === 'string' && delta.content) yield { text: delta.content };
     }
   }
 }
+
+// Turns a provider's executed tool call into a small event for the browser.
+function toolEvent(tool) {
+  let args = {};
+  try {
+    args = JSON.parse(tool.arguments || '{}');
+  } catch (e) {}
+  const name = String(tool.name || tool.type || '');
+  const results = (tool.search_results && tool.search_results.results) || [];
+  return {
+    kind: /open|find/.test(name) ? 'open' : 'search',
+    query: typeof args.query === 'string' ? args.query.slice(0, 200) : null,
+    sources: results
+      .filter((r) => r && /^https?:\/\//.test(r.url || ''))
+      .slice(0, 6)
+      .map((r) => ({ title: String(r.title || r.url).slice(0, 160), url: String(r.url).slice(0, 500) })),
+  };
+}
+
+// gpt-oss marks citations like 【3†L5-L9】; they mean nothing to readers, so remove them (and a half-written one).
+const stripCitations = (s) => s.replace(/【[^】]*】/g, '').replace(/【[^】]*$/, '');
 
 // Open models sometimes wrap JSON in prose or code fences; take the outermost object.
 function parseJsonAnswer(text) {
@@ -135,6 +182,7 @@ router.get(
       enabled: allowed.ok,
       reason: allowed.ok ? null : allowed.code,
       model: allowed.ok ? config.AI_MODEL : null,
+      webSearch: allowed.ok && webSearchAvailable(),
     });
   }),
 );
@@ -143,7 +191,7 @@ router.post(
   '/complete',
   requireAuth,
   ah(async (req, res) => {
-    const { prompt, tier, json } = req.body || {};
+    const { prompt, tier, json, web } = req.body || {};
     if (typeof prompt !== 'string' || !prompt.trim()) {
       return res.status(400).json({ error: 'validation', message: 'A prompt is required.' });
     }
@@ -196,13 +244,22 @@ router.post(
       res.flushHeaders();
     };
     try {
-      const upstream = await callModel({ prompt, tier, json: false, stream: true, signal: ctl.signal });
+      const upstream = await callModel({ prompt, tier, json: false, stream: true, signal: ctl.signal, web });
       start();
+      const sources = new Map();
       for await (const piece of streamDeltas(upstream)) {
-        text += piece;
-        send({ t: text });
+        if (piece.tools) {
+          for (const tool of piece.tools) {
+            const event = toolEvent(tool);
+            event.sources.forEach((s) => sources.size < 8 && !sources.has(s.url) && sources.set(s.url, s));
+            send({ tool: event });
+          }
+          continue;
+        }
+        text += piece.text;
+        send({ t: stripCitations(text) });
       }
-      send({ done: true, text });
+      send({ done: true, text: stripCitations(text).trim(), sources: [...sources.values()] });
     } catch (error) {
       if (res.destroyed) return;
       const code = error.code || 'connection_error';

@@ -25,6 +25,8 @@ const config = {
   AI_BASE_URL: process.env.AI_BASE_URL || 'https://api.groq.com/openai/v1',
   AI_API_KEY: process.env.AI_API_KEY || '',
   AI_MODEL: process.env.AI_MODEL || 'openai/gpt-oss-120b',
+  // Live web search for current facts (weather, news, prices). auto = on for Groq gpt-oss models; on | off to force.
+  AI_WEB_SEARCH: (process.env.AI_WEB_SEARCH || 'auto').toLowerCase(),
   // Lets visitors create their own account (always with the User role).
   ALLOW_SIGNUP: (process.env.ALLOW_SIGNUP || 'true') === 'true',
   // Temporary password an admin sets with "Reset password".

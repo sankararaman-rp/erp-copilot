@@ -609,3 +609,42 @@
     animation: none !important;
   }
 }
+
+/* Web answers: source links */
+.model-tag.web {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+.web-sources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+}
+.ws-h {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  margin-right: 2px;
+}
+.ws-link {
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  padding: 2px 10px;
+  color: var(--text);
+  text-decoration: none;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+}
+.ws-link:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+[data-nova='neon'] .ws-link {
+  border-radius: 4px;
+}

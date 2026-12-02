@@ -1188,6 +1188,8 @@ Email,Email,Lowercase and validate format`,
   const caps = { sample: null, dictation: null, tts: null, downloads: null };
   // Social sign-in buttons shown on the sign-in page; updated from /api/auth/providers at start-up.
   const authProviders = { google: true, apple: false };
+  // True when Nova Live runs through the server and the provider can search the web for live facts.
+  let aiWeb = false;
 
   async function loadCaps() {
     if (!window.claude || typeof window.claude.use !== 'function') return;
@@ -4435,7 +4437,8 @@ Email,Email,Lowercase and validate format`,
       .slice(-9, -1)
       .map((m) => (m.role === 'user' ? 'User: ' : 'Assistant: ') + clip(plain(m.text), 700))
       .join('\n');
-    const kbOnly = !agent || agent.kbOnly !== false;
+    // Agents stay grounded in their client documents; general Chat may also use general knowledge.
+    const kbOnly = !!agent && agent.kbOnly !== false;
     const prompt = [
       agent
         ? 'You are "' +
@@ -7593,8 +7596,10 @@ Email,Email,Lowercase and validate format`,
   function respond(chat, text) {
     const chatMode = !chat.agentId;
     const kbCmd = /^\/(summarize|map|health|checklist|docs|help|clear)\b/i.test(text);
+    const wantsWeb = needsWeb(text);
+    const webReady = wantsWeb && ui.model === 'live' && liveAllowed() && aiWeb;
     let res = null;
-    if (chatMode && !kbCmd) res = dbAnswer(text);
+    if (chatMode && !kbCmd) res = wantsWeb ? (webReady ? null : webHint()) : dbAnswer(text);
     else if (
       !chatMode &&
       (/^\/(sql|tables|schema)\b/i.test(text) ||
@@ -7641,7 +7646,8 @@ Email,Email,Lowercase and validate format`,
       return;
     }
     if (live) {
-      if (chatMode) liveDb(chat, msg, text);
+      if (webReady) runWeb(chat, msg, text);
+      else if (chatMode) liveDb(chat, msg, text);
       else runLive(chat, msg, text);
       return;
     }
@@ -7756,6 +7762,118 @@ Email,Email,Lowercase and validate format`,
       list +
       sqlTools +
       '</details>'
+    );
+  }
+
+  // ---- Live questions answered with web search ----
+  var LIVE_RE =
+    /\b(weather|whether today|forecast|temperature|rain(ing)?|humid(ity)?|news|headlines?|today|tonight|tomorrow|yesterday|right now|currently|current|latest|recent|live score|this week|this month|stocks?|share price|price of|exchange rate|scores?|match|election|trending|time in|what time|date today)\b/i;
+  var ERP_RE =
+    /\b(invoices?|bills?|vendors?|customers?|partners?|compan(y|ies)|revenue|net income|ebitda|budgets?|journal|ledger|accounts?|payments?|modules?|go-?live|migration|netsuite|zoho|tally|c\d{3}|inv-\d+|bill-\d+|cus-\d+|ven-\d+)\b/i;
+  // A question about the outside world right now (weather, news, prices…), not about the ERP data.
+  function needsWeb(text) {
+    const t = String(text || '').trim();
+    if (t.startsWith('/') || !LIVE_RE.test(t) || ERP_RE.test(t)) return false;
+    try {
+      if (DB && findCompany(t.toLowerCase())) return false; // e.g. "current status of Acme Manufacturing"
+    } catch (e) {}
+    return true;
+  }
+  function webHint() {
+    const why = !caps.sample
+      ? 'Nova Live isn’t set up on this server yet, so I can’t look up live information.'
+      : !aiWeb
+        ? 'The AI provider configured on this server doesn’t offer web search, so I can’t look up live information.'
+        : 'Switch the model picker below to **Nova Live** and ask again. It searches the web for current facts.';
+    return {
+      kind: 'info',
+      text: 'That needs live information from the internet (weather, news, prices and so on). ' + why,
+    };
+  }
+  async function runWeb(chat, msg, q) {
+    msg.kind = 'web';
+    msg.excerpts = [];
+    msg.grounding = null;
+    setSteps(msg, ['Understanding the question', 'Searching the web', 'Reading the sources', 'Writing the answer'], 1);
+    patchMsg(chat, msg);
+    const hist = chat.messages
+      .filter((m) => m.id !== msg.id && (m.role === 'user' || m.status === 'done'))
+      .slice(-5, -1)
+      .map((m) => (m.role === 'user' ? 'User: ' : 'Assistant: ') + clip(plain(m.text), 400))
+      .join('\n');
+    const prompt = [
+      'The user’s current date and time: ' + new Date().toString() + '.',
+      hist ? 'Conversation so far:\n' + hist : '',
+      'Question: ' + q,
+      'Search the web for up-to-date facts before answering. Keep it short: 1 to 4 sentences or a small table. If a location is needed and not given, use the most likely one from the conversation, or ask.',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    const mark = (active) =>
+      msg.steps.forEach((s, i) => (s.state = i < active ? 'done' : i === active ? 'active' : 'pending'));
+    const ctl = new AbortController();
+    if (ui.gen) ui.gen.ctl = ctl;
+    try {
+      const r = await caps.sample(prompt, {
+        web: true,
+        signal: ctl.signal,
+        modelTier: liveTier(),
+        cache: false,
+        onTool: (t) => {
+          if (msg.status === 'stopped') return;
+          if (t.kind === 'search') {
+            msg.steps[1].label = t.query ? 'Searching the web: “' + clip(t.query, 60) + '”' : 'Searching the web';
+            mark(1);
+          } else mark(2);
+          patchMsg(chat, msg);
+        },
+        onText: ({ text }) => {
+          if (msg.status === 'stopped') return;
+          mark(3);
+          msg.status = 'streaming';
+          msg.text = text;
+          patchMsg(chat, msg);
+        },
+      });
+      if (msg.status === 'stopped') return;
+      msg.text = r.text || 'I couldn’t find a reliable answer on the web.';
+      msg.sources = r.sources || [];
+      state.usage.liveCalls++;
+      finishGen(chat, msg);
+    } catch (err) {
+      if (msg.status === 'stopped') return;
+      if (err && err.text) msg.text = err.text;
+      msg.status = 'error';
+      msg.error = liveErrorCopy(err && err.code);
+      ui.gen = null;
+      save();
+      if (chatVisible(chat)) render();
+    }
+  }
+  function sourcesHtml(m) {
+    if (!m.sources || !m.sources.length) return '';
+    return (
+      '<div class="web-sources" data-testid="answer-sources"><span class="ws-h">' +
+      icon('globe', 'sm') +
+      'Sources</span>' +
+      m.sources
+        .map((s) => {
+          let host = '';
+          try {
+            host = new URL(s.url).hostname.replace(/^www\./, '');
+          } catch (e) {}
+          return (
+            '<a class="ws-link" href="' +
+            esc(s.url) +
+            '" target="_blank" rel="noopener noreferrer" title="' +
+            esc(s.title) +
+            '" data-testid="answer-source">' +
+            esc(host || s.title) +
+            '</a>'
+          );
+        })
+        .join('') +
+      '</div>'
     );
   }
 
@@ -8365,6 +8483,7 @@ Email,Email,Lowercase and validate format`,
       (m.model === 'live' ? 'LIVE' : 'LOCAL') +
       '</span>' +
       (isDb ? '<span class="model-tag db" data-testid="message-source-db">DATABASE</span>' : '') +
+      (m.kind === 'web' ? '<span class="model-tag web" data-testid="message-source-web">WEB</span>' : '') +
       '</div>';
     const traced = novaOn('steps') && m.steps && m.steps.length;
     const chart = st === 'done' ? chartHtml(m) : '';
@@ -8388,6 +8507,7 @@ Email,Email,Lowercase and validate format`,
         (st === 'streaming' ? '<span class="caret" aria-hidden="true"></span>' : '') +
         '</div>';
     h += chart;
+    if (st === 'done') h += sourcesHtml(m);
     if (st === 'done' && m.pending) h += writeCard(m);
     if (st === 'done' && traced) h += stepsHtml(m);
     else if (st === 'done' && m.sql && !m.pending)
@@ -10263,11 +10383,12 @@ Email,Email,Lowercase and validate format`,
   // Same call shape as window.claude's sample capability: sample(prompt, opts) and sample.json(prompt, opts).
   async function serverSample(prompt, opts) {
     opts = opts || {};
-    const res = await aiFetch({ prompt, tier: opts.modelTier }, opts.signal);
+    const res = await aiFetch({ prompt, tier: opts.modelTier, web: !!opts.web }, opts.signal);
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffered = '',
-      text = '';
+      text = '',
+      sources = [];
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
@@ -10279,14 +10400,18 @@ Email,Email,Lowercase and validate format`,
         if (!line) continue;
         const msg = JSON.parse(line);
         if (msg.error) throw aiError(msg.error, msg.text || text);
+        if (msg.tool && opts.onTool) opts.onTool(msg.tool);
         if (typeof msg.t === 'string') {
           text = msg.t;
           if (opts.onText) opts.onText({ text });
         }
-        if (msg.done) text = msg.text || text;
+        if (msg.done) {
+          text = msg.text || text;
+          sources = msg.sources || [];
+        }
       }
     }
-    return { text };
+    return { text, sources };
   }
   serverSample.json = async (prompt, opts) => {
     opts = opts || {};
@@ -10296,10 +10421,12 @@ Email,Email,Lowercase and validate format`,
   async function loadServerAi() {
     if (window.claude && typeof window.claude.use === 'function') return; // claude.ai provides its own
     caps.sample = null;
+    aiWeb = false;
     if (!session || !session.token) return;
     try {
       const status = await api('/api/ai/status');
       if (status.enabled) caps.sample = serverSample;
+      aiWeb = !!(status.enabled && status.webSearch);
     } catch (e) {}
     if (state.settings.defaultModel === 'live' && caps.sample) ui.model = 'live';
     if (!caps.sample && ui.model === 'live') ui.model = 'local';
