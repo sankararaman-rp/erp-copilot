@@ -65,6 +65,19 @@ const waitFor = async (fn, ms = 20000) => {
       r.status === 503 && r.body.error === 'oauth_not_configured',
     );
   }
+  r = await call('/api/auth/providers');
+  const appleConfigured = !!(
+    config.APPLE_CLIENT_ID &&
+    config.APPLE_TEAM_ID &&
+    config.APPLE_KEY_ID &&
+    config.APPLE_PRIVATE_KEY
+  );
+  check(
+    'API: sign-in providers report which social logins are configured',
+    r.status === 200 &&
+      r.body.google === !!(config.GOOGLE_CLIENT_ID && config.GOOGLE_CLIENT_SECRET) &&
+      r.body.apple === appleConfigured,
+  );
   r = await call('/api/auth/login', { method: 'POST', body: { email: 'consultant@demo.com', password: 'nope' } });
   check('API: wrong password is rejected', r.status === 401 && r.body.remaining === 4);
   r = await call('/api/auth/login', { method: 'POST', body: { email: 'suspended@demo.com', password: 'Test@123' } });
@@ -278,6 +291,10 @@ const waitFor = async (fn, ms = 20000) => {
   };
 
   check('UI: login page loads', await waitFor(() => !!tid('page-login')));
+  check(
+    'UI: Apple button is shown only when Apple sign-in is configured',
+    !!tid('btn-apple') === appleConfigured && !!tid('input-email'),
+  );
   tid('input-email').value = 'admin@demo.com';
   submit(tid('login-form'));
   await waitFor(() => !!tid('input-password'));

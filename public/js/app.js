@@ -1183,6 +1183,8 @@ Email,Email,Lowercase and validate format`,
     prompts: { q: '', cat: 'all' },
   };
   const caps = { sample: null, dictation: null, tts: null, downloads: null };
+  // Social sign-in buttons shown on the sign-in page; updated from /api/auth/providers at start-up.
+  const authProviders = { google: true, apple: false };
 
   async function loadCaps() {
     if (!window.claude || typeof window.claude.use !== 'function') return;
@@ -8062,11 +8064,17 @@ Email,Email,Lowercase and validate format`,
         : '';
     const body =
       step === 'email'
-        ? '<button type="button" class="sso-btn" data-action="sso" data-value="google" data-testid="btn-google">' +
-          icon('globe') +
-          'Continue with Google</button><button type="button" class="sso-btn" data-action="sso" data-value="apple" data-testid="btn-apple">' +
-          icon('user') +
-          'Continue with Apple</button><div class="or" aria-hidden="true">OR</div>' +
+        ? (authProviders.google
+            ? '<button type="button" class="sso-btn" data-action="sso" data-value="google" data-testid="btn-google">' +
+              icon('globe') +
+              'Continue with Google</button>'
+            : '') +
+          (authProviders.apple
+            ? '<button type="button" class="sso-btn" data-action="sso" data-value="apple" data-testid="btn-apple">' +
+              icon('user') +
+              'Continue with Apple</button>'
+            : '') +
+          (authProviders.google || authProviders.apple ? '<div class="or" aria-hidden="true">OR</div>' : '') +
           '<form data-form="auth-email" novalidate data-testid="login-form"><label for="login-email" class="visually-hidden">Email</label><input class="auth-inp' +
           (e.email ? ' invalid' : '') +
           '" id="login-email" name="email" type="email" autocomplete="username" placeholder="Enter your email" value="' +
@@ -9652,6 +9660,11 @@ Email,Email,Lowercase and validate format`,
   }
   async function boot() {
     await initDb();
+    try {
+      Object.assign(authProviders, await api('/api/auth/providers'));
+    } catch (e) {
+      // Keep the defaults if the server can't be reached; the buttons report errors themselves.
+    }
     if (await handleOAuthReturn()) {
       // OAuth callback processing sets either the enrolled account or an error state.
     } else if (session && session.token) {

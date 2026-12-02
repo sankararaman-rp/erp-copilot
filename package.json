@@ -8,6 +8,7 @@
     "dev": "node --watch server/index.js",
     "seed": "node scripts/seed.js",
     "seed:reset": "node scripts/seed.js --reset",
+    "apple:config": "node scripts/apple-config.js",
     "test": "node tests/e2e.test.js",
     "format": "prettier --write \"server/**/*.js\" \"scripts/**/*.js\" \"tests/**/*.js\" \"public/**/*.{js,css,html}\""
   },

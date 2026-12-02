@@ -139,8 +139,7 @@ async function exchangeOAuthCode(providerName, provider, code, codeVerifier) {
     redirect_uri: provider.redirectUri,
     code_verifier: codeVerifier,
   };
-  fields.client_secret =
-    providerName === 'apple' ? await appleClientSecret(provider) : provider.clientSecret;
+  fields.client_secret = providerName === 'apple' ? await appleClientSecret(provider) : provider.clientSecret;
   const response = await fetch(provider.tokenUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -266,9 +265,7 @@ function oauthCallback(providerName) {
     try {
       const source = providerName === 'apple' ? req.body || {} : req.query || {};
       const state = String(source.state || '');
-      const savedState = state
-        ? await oauthStates().findOneAndDelete({ provider: providerName, state })
-        : null;
+      const savedState = state ? await oauthStates().findOneAndDelete({ provider: providerName, state }) : null;
       if (source.error) {
         return redirectOAuthError(res, 'cancelled');
       }
@@ -319,13 +316,11 @@ router.post(
     }
     const a = attempts.get(email) || { count: 0, lockUntil: 0 };
     if (a.lockUntil > Date.now()) {
-      return res
-        .status(423)
-        .json({
-          error: 'locked',
-          message: 'Too many failed attempts.',
-          retryAfter: Math.ceil((a.lockUntil - Date.now()) / 1000),
-        });
+      return res.status(423).json({
+        error: 'locked',
+        message: 'Too many failed attempts.',
+        retryAfter: Math.ceil((a.lockUntil - Date.now()) / 1000),
+      });
     }
     const user = await users().findOne({ email });
     const ok = user && user.passwordHash && (await bcrypt.compare(password, user.passwordHash));
@@ -373,9 +368,15 @@ router.post(
     else if (name.length < 2 || name.length > 60) fields.name = 'Name must be 2 to 60 characters';
     if (!email) fields.email = 'Email is required';
     else if (!EMAIL_RE.test(email)) fields.email = 'Enter a valid email address';
-    else if (await users().findOne({ email })) fields.email = 'An account with this email already exists. Sign in instead.';
+    else if (await users().findOne({ email }))
+      fields.email = 'An account with this email already exists. Sign in instead.';
     if (!password) fields.password = 'Password is required';
-    else if (password.length < 8 || Buffer.byteLength(password, 'utf8') > 72 || !/[a-z]/i.test(password) || !/\d/.test(password)) {
+    else if (
+      password.length < 8 ||
+      Buffer.byteLength(password, 'utf8') > 72 ||
+      !/[a-z]/i.test(password) ||
+      !/\d/.test(password)
+    ) {
       fields.password = 'Use 8 to 72 bytes with at least one letter and one number';
     }
     if (Object.keys(fields).length) {
@@ -409,17 +410,28 @@ router.post(
     res.status(201).json(await loginResponse(user, 'Email'));
   }),
 );
+// True when every credential the provider needs is set on the server.
+function oauthConfigured(providerName) {
+  const provider = getOAuthProvider(providerName);
+  if (!provider) return false;
+  const required =
+    providerName === 'google' ? ['clientId', 'clientSecret'] : ['clientId', 'teamId', 'keyId', 'privateKey'];
+  return required.every((key) => !!provider[key]);
+}
+
+// Which social sign-in buttons the sign-in page should show.
+router.get('/providers', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ google: oauthConfigured('google'), apple: oauthConfigured('apple') });
+});
+
 router.get(
   '/oauth/:provider/start',
   ah(async (req, res) => {
     const providerName = req.params.provider;
     const provider = getOAuthProvider(providerName);
     if (!provider) return res.status(404).json({ error: 'oauth_provider', message: 'Unknown sign-in provider.' });
-    const required =
-      providerName === 'google'
-        ? ['clientId', 'clientSecret']
-        : ['clientId', 'teamId', 'keyId', 'privateKey'];
-    if (required.some((key) => !provider[key])) {
+    if (!oauthConfigured(providerName)) {
       return res.status(503).json({
         error: 'oauth_not_configured',
         message: `${providerName === 'google' ? 'Google' : 'Apple'} sign-in is not configured on this server.`,
@@ -467,13 +479,17 @@ router.get(
     const ticket = ticketValue ? await oauthTickets().findOne({ ticket: ticketValue }) : null;
     if (!ticket || new Date(ticket.expiresAt).getTime() <= Date.now()) {
       clearOAuthCookie(res);
-      return res.status(401).json({ error: 'oauth_ticket_expired', message: 'Your sign-in session expired. Try again.' });
+      return res
+        .status(401)
+        .json({ error: 'oauth_ticket_expired', message: 'Your sign-in session expired. Try again.' });
     }
     res.set('Cache-Control', 'no-store');
     if (ticket.type === 'login') return res.json({ type: 'login', provider: ticket.provider });
     if (ticket.type !== 'signup') {
       clearOAuthCookie(res);
-      return res.status(401).json({ error: 'oauth_ticket_invalid', message: 'Your sign-in session is invalid. Try again.' });
+      return res
+        .status(401)
+        .json({ error: 'oauth_ticket_invalid', message: 'Your sign-in session is invalid. Try again.' });
     }
     if (!ALLOW_SIGNUP) {
       clearOAuthCookie(res);
@@ -494,11 +510,15 @@ router.post(
     const ticket = ticketValue ? await oauthTickets().findOneAndDelete({ ticket: ticketValue, type: 'login' }) : null;
     clearOAuthCookie(res);
     if (!ticket || new Date(ticket.expiresAt).getTime() <= Date.now()) {
-      return res.status(401).json({ error: 'oauth_ticket_expired', message: 'Your sign-in session expired. Try again.' });
+      return res
+        .status(401)
+        .json({ error: 'oauth_ticket_expired', message: 'Your sign-in session expired. Try again.' });
     }
     const user = await users().findOne({ id: ticket.userId });
     if (!user || user.status !== 'active') {
-      return res.status(403).json({ error: 'suspended', message: 'This account is unavailable. Contact an administrator.' });
+      return res
+        .status(403)
+        .json({ error: 'suspended', message: 'This account is unavailable. Contact an administrator.' });
     }
     res.json(await loginResponse(user, ticket.provider === 'google' ? 'Google' : 'Apple'));
   }),
@@ -516,7 +536,9 @@ router.post(
     const ticket = ticketValue ? await oauthTickets().findOne({ ticket: ticketValue, type: 'signup' }) : null;
     if (!ticket || new Date(ticket.expiresAt).getTime() <= Date.now()) {
       clearOAuthCookie(res);
-      return res.status(401).json({ error: 'oauth_ticket_expired', message: 'Your sign-in session expired. Try again.' });
+      return res
+        .status(401)
+        .json({ error: 'oauth_ticket_expired', message: 'Your sign-in session expired. Try again.' });
     }
 
     const body = req.body || {};
@@ -525,7 +547,12 @@ router.post(
     const confirmation = String(body.confirmPassword || '');
     const fields = {};
     if (name.length < 2 || name.length > 60) fields.name = 'Name must be 2 to 60 characters';
-    if (password.length < 8 || Buffer.byteLength(password, 'utf8') > 72 || !/[a-z]/i.test(password) || !/\d/.test(password)) {
+    if (
+      password.length < 8 ||
+      Buffer.byteLength(password, 'utf8') > 72 ||
+      !/[a-z]/i.test(password) ||
+      !/\d/.test(password)
+    ) {
       fields.password = 'Use 8 to 72 bytes with at least one letter and one number';
     }
     if (password !== confirmation) fields.confirmPassword = 'Passwords do not match';
@@ -536,7 +563,9 @@ router.post(
     const claimed = await oauthTickets().findOneAndDelete({ ticket: ticketValue, type: 'signup' });
     if (!claimed || new Date(claimed.expiresAt).getTime() <= Date.now()) {
       clearOAuthCookie(res);
-      return res.status(401).json({ error: 'oauth_ticket_expired', message: 'Your sign-in session expired. Try again.' });
+      return res
+        .status(401)
+        .json({ error: 'oauth_ticket_expired', message: 'Your sign-in session expired. Try again.' });
     }
     clearOAuthCookie(res);
     const provider = getOAuthProvider(claimed.provider);
@@ -548,10 +577,14 @@ router.post(
     const passwordHash = await bcrypt.hash(password, 10);
     if (user) {
       if (user.status !== 'active') {
-        return res.status(403).json({ error: 'suspended', message: 'This account is unavailable. Contact an administrator.' });
+        return res
+          .status(403)
+          .json({ error: 'suspended', message: 'This account is unavailable. Contact an administrator.' });
       }
       if (user[provider.subjectField] && user[provider.subjectField] !== claimed.subject) {
-        return res.status(409).json({ error: 'oauth_link_conflict', message: 'This provider account is linked elsewhere.' });
+        return res
+          .status(409)
+          .json({ error: 'oauth_link_conflict', message: 'This provider account is linked elsewhere.' });
       }
       const updates = { [provider.subjectField]: claimed.subject };
       if (!user.passwordHash) {
