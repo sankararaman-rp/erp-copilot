@@ -58,6 +58,10 @@ class Collection {
     if (i >= 0) this.docs.splice(i, 1);
     return { deletedCount: i >= 0 ? 1 : 0 };
   }
+  async findOneAndDelete(f) {
+    const i = this.docs.findIndex((d) => match(d, f));
+    return i >= 0 ? this.docs.splice(i, 1)[0] : null;
+  }
   async countDocuments(f) {
     return this.docs.filter((d) => match(d, f)).length;
   }
@@ -84,6 +88,7 @@ class Collection {
     for (const { keys, options } of this.indexes) {
       if (!options.unique) continue;
       const fields = Object.keys(keys);
+      if (options.sparse && fields.some((field) => candidate[field] === undefined)) continue;
       const duplicate = this.docs.some(
         (doc, index) => index !== ignoreIndex && fields.every((field) => doc[field] === candidate[field]),
       );

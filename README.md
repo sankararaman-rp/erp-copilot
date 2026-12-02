@@ -25,7 +25,7 @@ erp-copilot/
 │  ├─ policy.js           User-role permissions
 │  ├─ middleware/auth.js  JWT check, admin check
 │  └─ routes/
-│     ├─ auth.js          Sign-in, simulated Google/Apple, /me
+│     ├─ auth.js          Email/password and Google/Apple OAuth, /me
 │     ├─ users.js         User management (admin)
 │     ├─ data.js          ERP snapshot, record creation + admin changes
 │     └─ admin.js         Audit log, permissions, restore sample data
@@ -73,9 +73,28 @@ In VS Code you can also press **F5** and pick **Start server**, or run tasks fro
 |---|---|---|
 | Admin | Email | admin@demo.com / Admin@123 |
 | User | Email | consultant@demo.com / Test@123 |
-| User | Google (simulated) | priya.sharma@gmail.com |
-| User | Apple (simulated) | rahul.iyer@icloud.com |
 | Suspended | Email | suspended@demo.com / Test@123 |
+
+### Configure Google and Apple sign-in
+
+Google and Apple use their real OAuth account-selection pages. The app does not read accounts
+from the browser directly. After a provider verifies an email, a first-time user chooses a
+password; the app stores a bcrypt hash and links the verified provider identity to that normal
+User account. The same account can later sign in with either the provider or email/password.
+
+Set the provider credentials in `.env` (or your hosting provider's secret environment settings),
+never in frontend code:
+
+- Google Cloud OAuth web client: set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`; add
+  `<APP_BASE_URL>/api/auth/oauth/google/callback` as an authorized redirect URI.
+- Apple Sign in with Apple Services ID: set `APPLE_CLIENT_ID`, `APPLE_TEAM_ID`, `APPLE_KEY_ID`,
+  and `APPLE_PRIVATE_KEY`; add `<APP_BASE_URL>/api/auth/oauth/apple/callback` as a return URL.
+- Set `APP_BASE_URL` to the exact public origin, such as `https://your-app.example.com`.
+  The local callback URLs and environment variable names are listed in `.env.example`.
+
+The OAuth callback URLs must match the provider-console settings exactly. Apple sign-in also
+requires an Apple Developer account and a Services ID/key. Without provider credentials, the
+social buttons show a configuration error; email/password sign-in and account creation remain available.
 
 ## 3. Deploy for free (Render + MongoDB Atlas)
 
@@ -94,8 +113,11 @@ with `docker compose up -d`.
 |---|---|---|---|
 | POST | /api/auth/check-email | anyone | Which sign-in method an email uses |
 | POST | /api/auth/login | anyone | Email + password → token (5 failures = 30 s lockout) |
-| GET | /api/auth/sso-accounts | anyone | Simulated Google/Apple account chooser (`DEMO_SSO`) |
-| POST | /api/auth/sso | anyone | Simulated Google/Apple sign-in |
+| GET | /api/auth/oauth/:provider/start | anyone | Begin real Google or Apple OAuth |
+| GET/POST | /api/auth/oauth/:provider/callback | provider | Verify OAuth callback and create a short-lived sign-in/enrollment ticket |
+| GET | /api/auth/oauth/pending | anyone | Read the verified profile for first-time password setup |
+| POST | /api/auth/oauth/complete | anyone | Create a normal User account with a password and linked provider |
+| POST | /api/auth/oauth/exchange | anyone | Complete a provider sign-in for an existing linked account |
 | GET | /api/auth/me | signed in | Current user and permissions |
 | GET | /api/data/snapshot | signed in | All ERP collections |
 | POST | /api/data/records | admin | Create a validated ERP record in MongoDB; duplicate IDs and identical records are rejected |
@@ -121,9 +143,7 @@ in `docs/ERP_Copilot_Test_Cases.xlsx`.
 
 ## Before real production use
 
-- Set a strong `JWT_SECRET` and `DEMO_SSO=false`.
-- Replace simulated Google/Apple sign-in with real OAuth (for example Passport.js with
-  `passport-google-oauth20`; Sign in with Apple needs an Apple Developer account).
+- Set a strong `JWT_SECRET` and configure the provider credentials and public callback URLs.
 - `/api/auth/check-email` reveals whether an account exists; remove it if that matters.
 - Agents, documents, chats, prompts and schedules are still stored in each browser
   (localStorage). Users, permissions, the audit log and the ERP database are on the server.

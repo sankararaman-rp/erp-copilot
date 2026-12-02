@@ -59,6 +59,22 @@
       (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
     );
   const plural = (n, w, p) => n + ' ' + (n === 1 ? w : p || w + 's');
+  const utf8Length = (value) => {
+    let bytes = 0;
+    for (let i = 0; i < value.length; i++) {
+      const code = value.charCodeAt(i);
+      if (code < 0x80) bytes++;
+      else if (code < 0x800) bytes += 2;
+      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4;
+          i++;
+        } else bytes += 3;
+      } else bytes += 3;
+    }
+    return bytes;
+  };
   const now = () => Date.now();
   const extOf = (n) => {
     const i = String(n).lastIndexOf('.');
@@ -6538,28 +6554,6 @@ Email,Email,Lowercase and validate format`,
         lastLogin: null,
       },
       {
-        id: 'u-google',
-        name: 'Priya Sharma',
-        email: 'priya.sharma@gmail.com',
-        password: null,
-        role: 'user',
-        provider: 'google',
-        status: 'active',
-        createdAt: t - 20 * DAY,
-        lastLogin: null,
-      },
-      {
-        id: 'u-apple',
-        name: 'Rahul Iyer',
-        email: 'rahul.iyer@icloud.com',
-        password: null,
-        role: 'user',
-        provider: 'apple',
-        status: 'active',
-        createdAt: t - 12 * DAY,
-        lastLogin: null,
-      },
-      {
         id: 'u-suspended',
         name: 'Sam Suspended',
         email: 'suspended@demo.com',
@@ -8088,7 +8082,7 @@ Email,Email,Lowercase and validate format`,
       (L.showDemo ? 'Hide demo accounts' : 'Show demo accounts') +
       '</button>' +
       (L.showDemo
-        ? '<div class="demo-acc" data-testid="demo-accounts"><table class="tbl"><thead><tr><th>Role</th><th>Sign in with</th><th>Account</th></tr></thead><tbody><tr><td><span class="pill role-admin">Admin</span></td><td>Email</td><td><code>admin@demo.com</code> / <code>Admin@123</code></td></tr><tr><td><span class="pill">User</span></td><td>Email</td><td><code>consultant@demo.com</code> / <code>Test@123</code></td></tr><tr><td><span class="pill">User</span></td><td>Google</td><td><code>priya.sharma@gmail.com</code></td></tr><tr><td><span class="pill">User</span></td><td>Apple</td><td><code>rahul.iyer@icloud.com</code></td></tr><tr><td><span class="pill">Suspended</span></td><td>Email</td><td><code>suspended@demo.com</code> / <code>Test@123</code></td></tr></tbody></table></div>'
+        ? '<div class="demo-acc" data-testid="demo-accounts"><table class="tbl"><thead><tr><th>Role</th><th>Sign in with</th><th>Account</th></tr></thead><tbody><tr><td><span class="pill role-admin">Admin</span></td><td>Email</td><td><code>admin@demo.com</code> / <code>Admin@123</code></td></tr><tr><td><span class="pill">User</span></td><td>Email</td><td><code>consultant@demo.com</code> / <code>Test@123</code></td></tr><tr><td><span class="pill">Suspended</span></td><td>Email</td><td><code>suspended@demo.com</code> / <code>Test@123</code></td></tr></tbody></table></div>'
         : '') +
       '</section><section class="auth-art" aria-hidden="true">' +
       authArt() +
@@ -8735,44 +8729,6 @@ Email,Email,Lowercase and validate format`,
   function modalX(m) {
     const e = m.errors || {},
       v = m.values || {};
-    if (m.type === 'x-sso') {
-      const P = cap1(m.provider);
-      const accts = state.users.filter((x) => x.provider === m.provider);
-      return (
-        mHead('Continue with ' + P) +
-        '<div class="modal-body pad"><p class="card-sub" style="margin:0 0 12px">Simulated ' +
-        P +
-        ' sign-in for testing. Nothing leaves this page.</p>' +
-        (m.banner ? '<div class="banner" data-testid="sso-error">' + esc(m.banner) + '</div>' : '') +
-        '<div class="list-rows" data-testid="sso-accounts">' +
-        accts
-          .map(
-            (x) =>
-              '<div><button class="pop-item" data-action="sso-pick" data-id="' +
-              x.id +
-              '" data-testid="sso-account"><span class="uavatar">' +
-              esc(initials(x.name)) +
-              '</span><span class="pi-text">' +
-              esc(x.name) +
-              '<small>' +
-              esc(x.email) +
-              '</small></span></button></div>',
-          )
-          .join('') +
-        '</div>' +
-        '<form data-form="x-sso-email" novalidate style="margin-top:12px"><label class="lbl" for="sso-email">Use another ' +
-        P +
-        ' account</label><input class="inp' +
-        (e.email ? ' invalid' : '') +
-        '" id="sso-email" name="email" type="email" value="' +
-        esc(v.email || '') +
-        '" placeholder="name@' +
-        (m.provider === 'google' ? 'gmail.com' : 'icloud.com') +
-        '" data-testid="input-sso-email">' +
-        fieldErr(e, 'email', 'error-sso-email') +
-        '<div class="row-end"><button class="btn primary" data-testid="btn-sso-continue">Continue</button></div></form></div>'
-      );
-    }
     if (m.type === 'x-user') {
       return (
         '<form data-form="x-user" data-id="' +
@@ -8803,16 +8759,10 @@ Email,Email,Lowercase and validate format`,
         '>Admin</option></select>' +
         fieldErr(e, 'role', 'adm-error-user-role') +
         '</div>' +
-        '<div><label class="lbl" for="xu-prov">Sign-in method</label><select class="inp" id="xu-prov" name="provider" data-testid="adm-select-user-provider" ' +
-        (m.id ? 'disabled' : '') +
-        '>' +
-        ['email', 'google', 'apple']
-          .map((p) => '<option value="' + p + '"' + (v.provider === p ? ' selected' : '') + '>' + cap1(p) + '</option>')
-          .join('') +
-        '</select></div></div>' +
+        '<div><span class="lbl">Sign-in method</span><p class="card-sub">Email and password. Users can also link Google or Apple.</p></div></div>' +
         (m.id
           ? ''
-          : '<label class="lbl" for="xu-pw">Password <span class="opt">(email sign-in only)</span></label><input class="inp' +
+          : '<label class="lbl" for="xu-pw">Password</label><input class="inp' +
             (e.password ? ' invalid' : '') +
             '" id="xu-pw" name="password" type="password" data-testid="adm-input-user-password">' +
             fieldErr(e, 'password', 'adm-error-user-password') +
@@ -9009,23 +8959,6 @@ Email,Email,Lowercase and validate format`,
       id = el.dataset.id,
       val = el.dataset.value;
     switch (a) {
-      case 'sso':
-        openModal({ type: 'x-sso', provider: val, values: {}, errors: {} });
-        break;
-      case 'sso-pick': {
-        const u = state.users.find((x) => x.id === id);
-        if (!u) break;
-        if (u.status !== 'active') {
-          ui.modal.banner = 'This account is suspended. Contact your administrator.';
-          audit('login_blocked', u.email, u);
-          renderModal();
-          break;
-        }
-        ui.modal = null;
-        renderModal();
-        doLogin(u, u.provider);
-        break;
-      }
       case 'change-email':
         ui.login.step = 'email';
         ui.login.errors = {};
@@ -9385,30 +9318,6 @@ Email,Email,Lowercase and validate format`,
       }, 600);
       return;
     }
-    if (kind === 'x-sso-email') {
-      e.preventDefault();
-      const m = ui.modal;
-      const em = f.elements.email.value.trim();
-      m.values = { email: em };
-      m.errors = {};
-      m.banner = '';
-      if (!em) m.errors.email = 'Email is required';
-      else if (!EMAIL_RE.test(em)) m.errors.email = 'Enter a valid email address';
-      else {
-        const u = userByEmail(em);
-        if (!u || u.provider !== m.provider)
-          m.errors.email = 'No ' + cap1(m.provider) + ' account is linked to this email in this workspace.';
-        else if (u.status !== 'active') m.banner = 'This account is suspended. Contact your administrator.';
-        else {
-          ui.modal = null;
-          renderModal();
-          doLogin(u, u.provider);
-          return;
-        }
-      }
-      renderModal();
-      return;
-    }
     if (kind === 'x-user') {
       e.preventDefault();
       const m = ui.modal;
@@ -9418,7 +9327,7 @@ Email,Email,Lowercase and validate format`,
         name: f.elements.name.value.trim(),
         email: f.elements.email.value.trim(),
         role: f.elements.role.value,
-        provider: ex ? ex.provider : f.elements.provider.value,
+        provider: ex ? ex.provider : 'email',
         password: f.elements.password ? f.elements.password.value : '',
       };
       const errs = {};
@@ -9428,10 +9337,15 @@ Email,Email,Lowercase and validate format`,
       else if (!EMAIL_RE.test(v.email)) errs.email = 'Enter a valid email address';
       else if (state.users.some((x) => x.id !== id && x.email.toLowerCase() === v.email.toLowerCase()))
         errs.email = 'A user with this email already exists';
-      if (!id && v.provider === 'email') {
+      if (!id) {
         if (!v.password) errs.password = 'Password is required for email sign-in';
-        else if (v.password.length < 8 || !/[a-z]/i.test(v.password) || !/\d/.test(v.password))
-          errs.password = 'Use at least 8 characters with a letter and a number';
+        else if (
+          v.password.length < 8 ||
+          utf8Length(v.password) > 72 ||
+          !/[a-z]/i.test(v.password) ||
+          !/\d/.test(v.password)
+        )
+          errs.password = 'Use 8 to 72 bytes with a letter and a number';
       }
       if (ex && ex.role === 'admin' && v.role !== 'admin') {
         if (ex.id === session.userId) errs.role = 'You can’t remove your own admin role';
@@ -9454,7 +9368,7 @@ Email,Email,Lowercase and validate format`,
           id: uid('u'),
           name: v.name,
           email: v.email,
-          password: v.provider === 'email' ? v.password : null,
+          password: v.password,
           role: v.role,
           provider: v.provider,
           status: 'active',
@@ -9610,7 +9524,9 @@ Email,Email,Lowercase and validate format`,
   }
   async function boot() {
     await initDb();
-    if (session && session.token) {
+    if (await handleOAuthReturn()) {
+      // OAuth callback processing sets either the enrolled account or an error state.
+    } else if (session && session.token) {
       try {
         await afterAuth(await api('/api/auth/me'));
       } catch (e) {
@@ -9622,6 +9538,41 @@ Email,Email,Lowercase and validate format`,
     dbReady = true;
     render();
     loadCaps();
+  }
+  async function handleOAuthReturn() {
+    const params = new URLSearchParams(location.search);
+    if (params.get('oauth') !== 'complete' && params.has('oauth_error')) {
+      const errors = {
+        cancelled: 'Sign-in was cancelled.',
+        invalid_state: 'The sign-in request expired. Please try again.',
+        suspended: 'This account is suspended. Contact an administrator.',
+        failed: 'Sign-in could not be completed. Please try again.',
+      };
+      ui.login.banner = errors[params.get('oauth_error')] || errors.failed;
+      history.replaceState(null, '', location.pathname + location.hash);
+      return true;
+    }
+    if (params.get('oauth') !== 'complete') return false;
+    history.replaceState(null, '', location.pathname + location.hash);
+    session = null;
+    saveSession();
+    state.users = [];
+    state.audit = [];
+    try {
+      const pending = await api('/api/auth/oauth/pending');
+      if (pending.type === 'login') {
+        await finishLogin(await api('/api/auth/oauth/exchange', { method: 'POST', body: {} }), pending.provider);
+      } else if (pending.type === 'signup') {
+        ui.login.oauthProfile = pending.profile;
+        ui.login.step = 'oauth-signup';
+      } else {
+        throw new Error('The sign-in response was not recognized. Please try again.');
+      }
+    } catch (error) {
+      ui.login.banner = error.message;
+      ui.login.step = 'email';
+    }
+    return true;
   }
   async function finishLogin(r, via) {
     session = {
@@ -9670,26 +9621,6 @@ Email,Email,Lowercase and validate format`,
       api('/api/auth/event', { method: 'POST', body: { action, detail } }).catch(() => {});
     }
   }
-  function ssoLogin(provider, email) {
-    api('/api/auth/sso', { method: 'POST', body: { provider, email } })
-      .then((r) => {
-        ui.modal = null;
-        renderModal();
-        finishLogin(r, cap1(provider));
-      })
-      .catch((err) => {
-        const m = ui.modal;
-        if (m && m.type === 'x-sso') {
-          if (err.code === 'suspended') m.banner = err.message;
-          else {
-            m.errors = { email: err.message };
-            m.values = { email };
-          }
-          renderModal();
-        } else toast(err.message, 'error');
-      });
-  }
-
   /* ---------- Admin-confirmed database changes ---------- */
   async function confirmWrite(id) {
     const f = findMsg(id);
@@ -9788,19 +9719,12 @@ Email,Email,Lowercase and validate format`,
           break;
         case 'sso':
           take();
-          api('/api/auth/sso-accounts?provider=' + encodeURIComponent(val))
+          api('/api/auth/oauth/' + encodeURIComponent(val) + '/start')
             .then((r) => {
-              state.users = r.accounts.map((x) => Object.assign({ provider: val, status: 'active' }, x));
-              openModal({ type: 'x-sso', provider: val, values: {}, errors: {} });
+              location.assign(r.authorizationUrl);
             })
             .catch((err) => toast(err.message, 'error'));
           break;
-        case 'sso-pick': {
-          take();
-          const u = state.users.find((x) => x.id === id);
-          if (u) ssoLogin(u.provider, u.email);
-          break;
-        }
         case 'confirm-write':
           take();
           confirmWrite(id);
@@ -9923,7 +9847,7 @@ Email,Email,Lowercase and validate format`,
     (e) => {
       const f = e.target,
         kind = f.dataset.form;
-      if (!['auth-email', 'auth-pw', 'x-sso-email', 'x-user', 'x-erp-record'].includes(kind)) return;
+      if (!['auth-email', 'auth-pw', 'oauth-signup', 'x-user', 'x-erp-record'].includes(kind)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       const L = ui.login;
@@ -10035,19 +9959,46 @@ Email,Email,Lowercase and validate format`,
         return;
       }
 
-      if (kind === 'x-sso-email') {
-        const m = ui.modal;
-        const em = f.elements.email.value.trim();
-        m.values = { email: em };
-        m.errors = {};
-        m.banner = '';
-        if (!em) m.errors.email = 'Email is required';
-        else if (!EMAIL_RE.test(em)) m.errors.email = 'Enter a valid email address';
-        if (Object.keys(m.errors).length) {
-          renderModal();
+      if (kind === 'oauth-signup') {
+        const profile = L.oauthProfile;
+        if (!profile || L.loading) return;
+        const body = {
+          name: f.elements.name.value.trim(),
+          password: f.elements.password.value,
+          confirmPassword: f.elements.confirmPassword.value,
+        };
+        profile.name = body.name;
+        const fields = {};
+        if (body.name.length < 2 || body.name.length > 60) fields.name = 'Name must be 2 to 60 characters';
+        if (
+          body.password.length < 8 ||
+          utf8Length(body.password) > 72 ||
+          !/[a-z]/i.test(body.password) ||
+          !/\d/.test(body.password)
+        ) {
+          fields.password = 'Use 8 to 72 bytes with at least one letter and one number';
+        }
+        if (body.password !== body.confirmPassword) fields.confirmPassword = 'Passwords do not match';
+        L.errors = fields;
+        L.banner = '';
+        if (Object.keys(fields).length) {
+          render();
           return;
         }
-        ssoLogin(m.provider, em);
+        L.loading = true;
+        render();
+        api('/api/auth/oauth/complete', { method: 'POST', body })
+          .then((r) => {
+            L.loading = false;
+            L.oauthProfile = null;
+            finishLogin(r, profile.provider);
+          })
+          .catch((err) => {
+            L.loading = false;
+            if (err.code === 'validation' && err.data.fields) L.errors = err.data.fields;
+            else L.banner = err.message;
+            render();
+          });
         return;
       }
 
@@ -10060,7 +10011,7 @@ Email,Email,Lowercase and validate format`,
           role: f.elements.role.value,
         };
         if (!id) {
-          body.provider = f.elements.provider.value;
+          body.provider = 'email';
           body.password = f.elements.password ? f.elements.password.value : '';
         }
         const req = id
@@ -10111,6 +10062,7 @@ const baseViewLogin = viewLogin;
 viewLogin = function () {
   const L = ui.login;
   if (L.step === 'signup') return viewSignup();
+  if (L.step === 'oauth-signup') return viewOAuthSignup();
   let html = baseViewLogin();
   if ((L.step || 'email') === 'email') {
     html = html.replace(
@@ -10120,6 +10072,35 @@ viewLogin = function () {
   }
   return html;
 };
+
+function viewOAuthSignup() {
+  const L = ui.login;
+  const profile = L.oauthProfile || {};
+  const e = L.errors || {};
+  const field = (id, name, label, value, type) =>
+    '<label class="lbl" for="' + id + '">' + label + '</label><input class="auth-inp' +
+    (e[name] ? ' invalid' : '') + '" id="' + id + '" name="' + name + '" type="' + type +
+    '" value="' + esc(value || '') + '" autocomplete="' + (name === 'name' ? 'name' : 'new-password') +
+    '" data-testid="oauth-' + name + '">' +
+    '<div class="err" data-testid="oauth-error-' + name + '">' + esc(e[name] || '') + '</div>';
+  return (
+    '<div class="auth" data-testid="page-oauth-signup"><header class="auth-top"><span class="brand-mini auth-brand">' +
+    logoSvg() + 'ERP Consultant Copilot</span></header><div class="auth-grid"><section class="auth-left">' +
+    '<h1 class="auth-h">Finish creating your account</h1><p class="auth-sub">Verified by ' + esc(cap1(profile.provider)) +
+    '. Choose a password to use this account with email sign-in too.</p><div class="auth-card">' +
+    (L.banner ? '<div class="banner" role="alert" data-testid="oauth-signup-error">' + esc(L.banner) + '</div>' : '') +
+    '<form data-form="oauth-signup" novalidate>' +
+    field('oauth-name', 'name', 'Full name', profile.name, 'text') +
+    '<label class="lbl" for="oauth-email">Verified email</label><input class="auth-inp" id="oauth-email" value="' +
+    esc(profile.email) + '" readonly data-testid="oauth-email">' +
+    field('oauth-password', 'password', 'Password', '', 'password') +
+    field('oauth-confirm-password', 'confirmPassword', 'Confirm password', '', 'password') +
+    '<button class="auth-primary" data-testid="btn-oauth-complete" ' + (L.loading ? 'disabled' : '') + '>' +
+    (L.loading ? 'Creating account…' : 'Create account') +
+    '</button></form></div></section><section class="auth-art" aria-hidden="true">' +
+    authArt() + '</section></div></div>'
+  );
+}
 
 function viewSignup() {
   const L = ui.login;
@@ -10202,8 +10183,8 @@ document.addEventListener(
     if (!v.email) errs.email = 'Email is required';
     else if (!EMAIL_RE.test(v.email)) errs.email = 'Enter a valid email address';
     if (!v.password) errs.password = 'Password is required';
-    else if (v.password.length < 8 || !/[a-z]/i.test(v.password) || !/\d/.test(v.password)) {
-      errs.password = 'Use at least 8 characters with a letter and a number';
+    else if (v.password.length < 8 || utf8Length(v.password) > 72 || !/[a-z]/i.test(v.password) || !/\d/.test(v.password)) {
+      errs.password = 'Use 8 to 72 bytes with a letter and a number';
     }
     if (!v.confirm) errs.confirm = 'Confirm your password';
     else if (v.confirm !== v.password) errs.confirm = 'Passwords don’t match';
@@ -10234,7 +10215,7 @@ document.addEventListener(
   },
   true,
 );
-/* =================== Init =================== */
+  /* =================== Init =================== */
   if (isFresh) {
     seedChats();
     save();

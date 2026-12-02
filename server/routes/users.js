@@ -32,7 +32,6 @@ router.post(
         .trim()
         .toLowerCase(),
       role: b.role === 'admin' ? 'admin' : 'user',
-      provider: ['email', 'google', 'apple'].includes(b.provider) ? b.provider : 'email',
       password: String(b.password || ''),
     };
     const f = {};
@@ -41,11 +40,14 @@ router.post(
     if (!v.email) f.email = 'Email is required';
     else if (!EMAIL_RE.test(v.email)) f.email = 'Enter a valid email address';
     else if (await users().findOne({ email: v.email })) f.email = 'A user with this email already exists';
-    if (v.provider === 'email') {
-      if (!v.password) f.password = 'Password is required for email sign-in';
-      else if (v.password.length < 8 || !/[a-z]/i.test(v.password) || !/\d/.test(v.password)) {
-        f.password = 'Use at least 8 characters with a letter and a number';
-      }
+    if (!v.password) f.password = 'Password is required for email sign-in';
+    else if (
+      v.password.length < 8 ||
+      Buffer.byteLength(v.password, 'utf8') > 72 ||
+      !/[a-z]/i.test(v.password) ||
+      !/\d/.test(v.password)
+    ) {
+      f.password = 'Use 8 to 72 bytes with at least one letter and one number';
     }
     if (Object.keys(f).length) return fail(res, f);
     const doc = {
@@ -53,9 +55,9 @@ router.post(
       name: v.name,
       email: v.email,
       role: v.role,
-      provider: v.provider,
+      provider: 'email',
       status: 'active',
-      passwordHash: v.provider === 'email' ? await bcrypt.hash(v.password, 10) : null,
+      passwordHash: await bcrypt.hash(v.password, 10),
       createdAt: Date.now(),
       lastLogin: null,
     };
@@ -110,8 +112,8 @@ router.post(
   ah(async (req, res) => {
     const u = await users().findOne({ id: req.params.id });
     if (!u) return res.status(404).json({ error: 'not_found', message: 'User not found.' });
-    if (u.provider !== 'email')
-      return res.status(400).json({ error: 'validation', message: 'This user signs in with SSO and has no password.' });
+    if (!u.passwordHash)
+      return res.status(400).json({ error: 'validation', message: 'This user has no password set.' });
     await users().updateOne({ id: u.id }, { $set: { passwordHash: await bcrypt.hash(RESET_PASSWORD, 10) } });
     await logEvent(req.user, 'password_reset', u.email);
     res.json({ ok: true, temporaryPassword: RESET_PASSWORD });

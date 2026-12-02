@@ -6,6 +6,7 @@ const { setDb } = require('../server/db');
 const { MockDb } = require('./mock-mongo');
 const { ensureSeed } = require('../server/seed-lib');
 const { createApp } = require('../server/app');
+const config = require('../server/config');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failures = 0;
@@ -30,7 +31,12 @@ const waitFor = async (fn, ms = 20000) => {
   const call = async (path, o = {}) => {
     const r = await fetch(base + path, {
       method: o.method || 'GET',
-      headers: { 'Content-Type': 'application/json', ...(o.token ? { Authorization: 'Bearer ' + o.token } : {}) },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(o.token ? { Authorization: 'Bearer ' + o.token } : {}),
+        ...(o.cookie ? { Cookie: o.cookie } : {}),
+        ...(o.headers || {}),
+      },
       body: o.body ? JSON.stringify(o.body) : undefined,
     });
     return { status: r.status, body: await r.json().catch(() => null) };
@@ -43,6 +49,22 @@ const waitFor = async (fn, ms = 20000) => {
   r = await call('/api/auth/login', { method: 'POST', body: { email: 'consultant@demo.com', password: 'Test@123' } });
   const userToken = r.body.token;
   check('API: user signs in', !!userToken);
+  r = await call('/api/auth/oauth/google/start');
+  if (config.GOOGLE_CLIENT_ID && config.GOOGLE_CLIENT_SECRET) {
+    const googleUrl = new URL(r.body.authorizationUrl);
+    check(
+      'API: Google OAuth start requests account selection and PKCE',
+      r.status === 200 &&
+        googleUrl.hostname === 'accounts.google.com' &&
+        googleUrl.searchParams.get('prompt') === 'select_account' &&
+        googleUrl.searchParams.get('code_challenge_method') === 'S256',
+    );
+  } else {
+    check(
+      'API: unconfigured Google OAuth reports setup requirement',
+      r.status === 503 && r.body.error === 'oauth_not_configured',
+    );
+  }
   r = await call('/api/auth/login', { method: 'POST', body: { email: 'consultant@demo.com', password: 'nope' } });
   check('API: wrong password is rejected', r.status === 401 && r.body.remaining === 4);
   r = await call('/api/auth/login', { method: 'POST', body: { email: 'suspended@demo.com', password: 'Test@123' } });
@@ -107,6 +129,53 @@ const waitFor = async (fn, ms = 20000) => {
     body: { name: 'QA Tester', email: 'qa@demo.com', role: 'user', provider: 'email', password: 'Qa@12345' },
   });
   check('API: admin creates user', r.status === 201);
+  const oauthCookie = 'erp_oauth_ticket=oauth-onboarding-test';
+  await db.collection('auth_oauth_tickets').insertOne({
+    ticket: 'oauth-onboarding-test',
+    type: 'signup',
+    provider: 'google',
+    subject: 'verified-google-subject',
+    email: 'oauth-user@demo.com',
+    name: 'Verified OAuth User',
+    expiresAt: new Date(Date.now() + 5 * 60 * 1000),
+  });
+  r = await call('/api/auth/oauth/pending', { cookie: oauthCookie });
+  check(
+    'API: OAuth signup exposes only the verified profile',
+    r.status === 200 &&
+      r.body.type === 'signup' &&
+      r.body.profile.email === 'oauth-user@demo.com' &&
+      r.body.profile.provider === 'google',
+  );
+  r = await call('/api/auth/oauth/complete', {
+    method: 'POST',
+    cookie: oauthCookie,
+    body: { name: 'OAuth User', password: 'short', confirmPassword: 'short' },
+  });
+  check('API: OAuth enrollment rejects weak passwords', r.status === 400 && !!r.body.fields.password);
+  r = await call('/api/auth/oauth/complete', {
+    method: 'POST',
+    cookie: oauthCookie,
+    body: { name: 'OAuth User', password: 'OAuthPass123', confirmPassword: 'OAuthPass123' },
+  });
+  const oauthUser = await db.collection('users').findOne({ email: 'oauth-user@demo.com' });
+  check(
+    'API: OAuth enrollment stores a password-backed email account',
+    r.status === 201 &&
+      oauthUser &&
+      oauthUser.provider === 'email' &&
+      oauthUser.googleSub === 'verified-google-subject' &&
+      oauthUser.passwordHash &&
+      oauthUser.passwordHash !== 'OAuthPass123',
+  );
+  r = await call('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'oauth-user@demo.com', password: 'OAuthPass123' },
+  });
+  check(
+    'API: OAuth-enrolled account can sign in with email and password',
+    r.status === 200 && r.body.user.id === oauthUser.id,
+  );
   r = await call('/api/users/u-admin', { method: 'PATCH', token: adminToken, body: { role: 'user' } });
   check('API: admin cannot demote self', r.status === 400);
 
@@ -286,10 +355,12 @@ const waitFor = async (fn, ms = 20000) => {
   await sleep(50);
   click(tid('menu-logout'));
   check('UI: logout returns to sign-in', await waitFor(() => !!tid('page-login')));
-  click(tid('btn-google'));
-  await waitFor(() => !!d.querySelector('[data-testid="sso-account"]'));
-  click(d.querySelector('[data-testid="sso-account"]'));
-  check('UI: Google user lands on chat home', await waitFor(() => !!tid('page-home')));
+  tid('input-email').value = 'consultant@demo.com';
+  submit(tid('login-form'));
+  await waitFor(() => !!tid('input-password'));
+  tid('input-password').value = 'Test@123';
+  submit(tid('password-form'));
+  check('UI: email user lands on chat home', await waitFor(() => !!tid('page-home')));
   check('UI: user role shown', tid('user-role').textContent === 'User');
   m = await ask('delete invoice INV-10007');
   check('UI: user delete is denied', m.dataset.answerKind === 'db-denied');
@@ -299,6 +370,49 @@ const waitFor = async (fn, ms = 20000) => {
     'UI: deleted company is gone for other users',
     (await ask('show company C010')).dataset.answerKind !== 'db' || !last().textContent.includes('C010'),
   );
+  await db.collection('auth_oauth_tickets').insertOne({
+    ticket: 'oauth-ui-enrollment-test',
+    type: 'signup',
+    provider: 'apple',
+    subject: 'verified-apple-subject',
+    email: 'oauth-ui-user@demo.com',
+    name: 'OAuth UI User',
+    expiresAt: new Date(Date.now() + 5 * 60 * 1000),
+  });
+  const enrollmentDom = await JSDOM.fromURL(base + '/?oauth=complete', {
+    runScripts: 'dangerously',
+    resources: new Loader(),
+    pretendToBeVisual: true,
+    virtualConsole: vc,
+    beforeParse(enrollmentWindow) {
+      enrollmentWindow.document.cookie = 'erp_oauth_ticket=oauth-ui-enrollment-test';
+      enrollmentWindow.fetch = (url, options = {}) => {
+        const headers = { ...(options.headers || {}) };
+        if (enrollmentWindow.document.cookie) headers.Cookie = enrollmentWindow.document.cookie;
+        return fetch(new URL(url, base), { ...options, headers });
+      };
+      enrollmentWindow.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+      enrollmentWindow.HTMLElement.prototype.scrollIntoView = function () {};
+    },
+  });
+  const enrollmentWindow = enrollmentDom.window;
+  const enrollmentDocument = enrollmentWindow.document;
+  const oauthPage = (testId) => enrollmentDocument.querySelector('[data-testid="' + testId + '"]');
+  check(
+    'UI: OAuth callback opens verified-profile password enrollment',
+    await waitFor(() => !!oauthPage('page-oauth-signup')),
+  );
+  const oauthForm = enrollmentDocument.querySelector('[data-form="oauth-signup"]');
+  oauthForm.elements.name.value = 'OAuth UI User';
+  oauthForm.elements.password.value = 'ApplePass123';
+  oauthForm.elements.confirmPassword.value = 'ApplePass123';
+  oauthForm.dispatchEvent(new enrollmentWindow.Event('submit', { bubbles: true, cancelable: true }));
+  check(
+    'UI: OAuth enrollment creates MongoDB account and signs in',
+    (await waitFor(() => !!oauthPage('page-home'))) &&
+      !!(await db.collection('users').findOne({ email: 'oauth-ui-user@demo.com', appleSub: 'verified-apple-subject' })),
+  );
+  enrollmentWindow.close();
   r = await call('/api/data/records/companies/C030', { method: 'DELETE', token: adminToken });
   const companyChildren = [
     'erp_modules',
