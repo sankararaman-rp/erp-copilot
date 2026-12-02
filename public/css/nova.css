@@ -1,0 +1,611 @@
+/* Nova interface: reasoning steps, charts, side canvas, palette button and the
+   "aurora" / "neon" styles (html[data-nova]). Classic = no data-nova attribute. */
+
+/* ---------- Shared components ---------- */
+.nova-btn .ic {
+  color: var(--accent);
+}
+.pal-btn {
+  width: auto;
+  gap: 6px;
+  padding: 0 8px;
+}
+.pal-btn kbd {
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  color: var(--faint);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  padding: 0 4px;
+}
+@media (max-width: 700px) {
+  .pal-btn kbd {
+    display: none;
+  }
+}
+
+/* Chat + canvas split */
+.chat-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  position: relative;
+}
+.chat-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+/* Reasoning steps */
+.thinking-wrap,
+.nova-steps-live {
+  padding: 2px 0;
+}
+.nova-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  font-size: 0.86rem;
+}
+.nova-steps li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--muted);
+  animation: ns-in 0.35s ease both;
+}
+.nova-steps li:nth-child(2) {
+  animation-delay: 0.08s;
+}
+.nova-steps li:nth-child(3) {
+  animation-delay: 0.16s;
+}
+.nova-steps li:nth-child(4) {
+  animation-delay: 0.24s;
+}
+@keyframes ns-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+.ns-dot {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid var(--border-strong);
+}
+.ns-dot .ic {
+  width: 11px;
+  height: 11px;
+}
+.nova-steps .ns-done {
+  color: var(--text);
+}
+.nova-steps .ns-done .ns-dot {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.nova-steps .ns-active {
+  color: var(--text);
+  font-weight: 500;
+}
+.nova-steps .ns-active .ns-dot {
+  border-color: var(--accent);
+  border-top-color: transparent;
+  animation: ns-spin 0.8s linear infinite;
+}
+.nova-steps .ns-pending {
+  opacity: 0.55;
+}
+@keyframes ns-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.nova-trace {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 8px 12px;
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+}
+.nova-trace summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+}
+.nova-trace summary::-webkit-details-marker {
+  display: none;
+}
+.nova-trace summary .ic {
+  color: var(--accent);
+}
+.nova-trace[open] summary {
+  margin-bottom: 10px;
+}
+.ns-tools {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ns-tools .btn .ic,
+.nv-bar .seg .ic {
+  width: 14px;
+  height: 14px;
+  margin-right: 4px;
+  vertical-align: -2px;
+}
+
+/* Charts */
+.md.hide-table table {
+  display: none;
+}
+.nova-viz {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 10px 12px 12px;
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+}
+.nv-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.nova-viz[data-view='chart'] .nv-bar {
+  margin-bottom: 8px;
+}
+.nv-bar .seg button {
+  padding: 4px 10px;
+  font-size: 0.82rem;
+}
+.nv-metrics {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.chip.sm {
+  padding: 3px 10px;
+  font-size: 0.78rem;
+}
+.chip[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+}
+.nv-chart {
+  overflow-x: auto;
+}
+.nova-chart-svg {
+  width: 100%;
+  min-width: 420px;
+  height: auto;
+  display: block;
+  font-family: var(--sans);
+}
+.nc-label,
+.nc-axis {
+  fill: var(--muted);
+  font-size: 11.5px;
+}
+.nc-value {
+  fill: var(--text);
+  font-size: 11px;
+  font-family: var(--mono);
+}
+.nc-bar {
+  fill: var(--accent);
+  transform-origin: left;
+  animation: nc-grow 0.6s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation-delay: calc(var(--i, 0) * 25ms);
+}
+.ng-a {
+  stop-color: var(--accent);
+}
+.ng-b {
+  stop-color: var(--accent-2);
+}
+.nc-bar.neg {
+  fill: var(--danger);
+}
+.nc-row:hover .nc-bar {
+  fill: var(--accent-2);
+}
+@keyframes nc-grow {
+  from {
+    transform: scaleX(0);
+  }
+}
+.nc-grid {
+  stroke: var(--border);
+  stroke-dasharray: 3 4;
+}
+.nc-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+}
+.nc-area {
+  fill: color-mix(in srgb, var(--accent) 14%, transparent);
+  stroke: none;
+}
+.nc-dot {
+  fill: var(--surface);
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+/* Side canvas */
+.canvas {
+  flex: none;
+  max-width: 70vw;
+  min-width: 320px;
+  border-left: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  animation: cv-in 0.25s ease both;
+}
+@keyframes cv-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+.cv-resize {
+  position: absolute;
+  left: -4px;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 2;
+}
+.cv-resize:hover {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.cv-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.cv-head strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--display);
+  font-weight: 500;
+}
+.cv-head .seg button {
+  padding: 4px 10px;
+  font-size: 0.8rem;
+}
+.cv-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+}
+.cv-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.inp.sm {
+  padding: 6px 10px;
+  font-size: 0.88rem;
+}
+.cv-table-wrap {
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.cv-table {
+  width: 100%;
+  font-size: 0.84rem;
+}
+.cv-table th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-2);
+  padding: 0;
+}
+.cv-table th button {
+  all: unset;
+  display: block;
+  padding: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.cv-table th button:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.cv-table td {
+  padding: 6px 8px;
+}
+@media (max-width: 900px) {
+  .canvas {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: 100% !important;
+    max-width: 100%;
+    z-index: 20;
+  }
+  .cv-resize {
+    display: none;
+  }
+}
+
+/* Background layer for chat pages (styled per Nova style) */
+.nova-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+.main[data-route='chat'] > :not(.nova-bg),
+.main[data-route='new'] > :not(.nova-bg) {
+  position: relative;
+  z-index: 1;
+}
+
+/* ================= Aurora glass ================= */
+[data-nova='aurora'] .nova-bg::before,
+[data-nova='aurora'] .nova-bg::after {
+  content: '';
+  position: absolute;
+  width: 70vmax;
+  height: 70vmax;
+  border-radius: 50%;
+  filter: blur(80px);
+  opacity: 0.32;
+  animation: au-float 26s ease-in-out infinite alternate;
+}
+[data-nova='aurora'] .nova-bg::before {
+  background: radial-gradient(circle, var(--accent), transparent 65%);
+  top: -35vmax;
+  left: -15vmax;
+}
+[data-nova='aurora'] .nova-bg::after {
+  background: radial-gradient(circle, var(--accent-2), transparent 65%);
+  bottom: -40vmax;
+  right: -20vmax;
+  animation-duration: 32s;
+  animation-direction: alternate-reverse;
+}
+@keyframes au-float {
+  to {
+    transform: translate(10vmax, 6vmax) rotate(25deg) scale(1.1);
+  }
+}
+[data-nova='aurora'] .main[data-route='chat'] .main-top,
+[data-nova='aurora'] .main[data-route='new'] .main-top {
+  background: transparent;
+}
+[data-nova='aurora'] .composer,
+[data-nova='aurora'] .nova-viz,
+[data-nova='aurora'] .nova-trace,
+[data-nova='aurora'] .canvas {
+  background: color-mix(in srgb, var(--surface) 62%, transparent);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  border-color: color-mix(in srgb, var(--text) 12%, transparent);
+}
+[data-nova='aurora'] .composer {
+  border-radius: 24px;
+}
+[data-nova='aurora'] .composer:focus-within {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent),
+    0 0 40px color-mix(in srgb, var(--accent) 22%, transparent),
+    var(--shadow);
+}
+[data-nova='aurora'] .msg.bot .msg-body {
+  background: color-mix(in srgb, var(--surface) 45%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid color-mix(in srgb, var(--text) 9%, transparent);
+  border-radius: 18px;
+  padding: 12px 16px;
+  animation: msg-rise 0.4s ease both;
+}
+[data-nova='aurora'] .msg.user .bubble {
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: var(--accent-text);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--accent) 28%, transparent);
+  animation: msg-rise 0.3s ease both;
+}
+@keyframes msg-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+/* Glowing Nova orb as the assistant avatar */
+[data-nova='aurora'] .msg.bot .bot-mark {
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fff 0, var(--accent) 35%, var(--accent-2) 75%);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+[data-nova='aurora'] .msg.bot .bot-mark svg {
+  opacity: 0;
+}
+[data-nova='aurora'] .msg.bot[data-status='thinking'] .bot-mark,
+[data-nova='aurora'] .msg.bot[data-status='streaming'] .bot-mark {
+  animation: orb-pulse 1.4s ease-in-out infinite;
+}
+@keyframes orb-pulse {
+  50% {
+    transform: scale(1.18);
+    box-shadow: 0 0 34px color-mix(in srgb, var(--accent) 80%, transparent);
+  }
+}
+[data-nova='aurora'] .hero h1 {
+  background: linear-gradient(90deg, var(--text), var(--accent), var(--accent-2), var(--text));
+  background-size: 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: au-text 12s linear infinite;
+}
+@keyframes au-text {
+  to {
+    background-position: 300% 0;
+  }
+}
+[data-nova='aurora'] .idea,
+[data-nova='aurora'] .chip {
+  background: color-mix(in srgb, var(--surface) 55%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+[data-nova='aurora'] .nc-bar {
+  fill: url(#nova-grad);
+}
+[data-nova='aurora'] .nc-bar.neg,
+[data-nova='neon'] .nc-bar.neg {
+  fill: var(--danger);
+  stroke: none;
+}
+
+/* ================= Minimal neon ================= */
+[data-nova='neon'] .nova-bg {
+  background:
+    linear-gradient(color-mix(in srgb, var(--accent) 7%, transparent) 1px, transparent 1px) 0 0 / 32px 32px,
+    linear-gradient(90deg, color-mix(in srgb, var(--accent) 7%, transparent) 1px, transparent 1px) 0 0 / 32px 32px;
+  mask-image: radial-gradient(ellipse at 50% 30%, #000 30%, transparent 80%);
+  -webkit-mask-image: radial-gradient(ellipse at 50% 30%, #000 30%, transparent 80%);
+}
+[data-nova='neon'] .nova-bg::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 120px;
+  background: linear-gradient(transparent, color-mix(in srgb, var(--accent) 8%, transparent), transparent);
+  animation: scan 7s linear infinite;
+}
+@keyframes scan {
+  from {
+    top: -120px;
+  }
+  to {
+    top: 100%;
+  }
+}
+[data-nova='neon'] .main[data-route='chat'],
+[data-nova='neon'] .main[data-route='new'] {
+  --neon: var(--accent);
+}
+[data-nova='neon'] .composer {
+  border-radius: 6px;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--bg) 85%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+[data-nova='neon'] .composer:focus-within {
+  border-color: var(--accent);
+  box-shadow:
+    0 0 0 1px var(--accent),
+    0 0 24px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+[data-nova='neon'] .composer textarea,
+[data-nova='neon'] .msg-meta,
+[data-nova='neon'] .nova-steps,
+[data-nova='neon'] .nova-trace summary,
+[data-nova='neon'] .hero h1 {
+  font-family: var(--mono);
+}
+[data-nova='neon'] .hero h1 {
+  letter-spacing: -0.02em;
+  text-shadow: 0 0 22px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+[data-nova='neon'] .msg.bot .msg-body {
+  border-left: 2px solid var(--accent);
+  padding-left: 14px;
+  box-shadow: -10px 0 18px -14px var(--accent);
+}
+[data-nova='neon'] .msg.user .bubble {
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  border-radius: 4px;
+  box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+[data-nova='neon'] .msg.bot .bot-mark {
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+[data-nova='neon'] .msg.bot[data-status='thinking'] .bot-mark,
+[data-nova='neon'] .msg.bot[data-status='streaming'] .bot-mark {
+  animation: neon-flicker 1.2s steps(2) infinite;
+}
+@keyframes neon-flicker {
+  50% {
+    box-shadow: 0 0 2px var(--accent);
+    opacity: 0.7;
+  }
+}
+[data-nova='neon'] .nova-viz,
+[data-nova='neon'] .nova-trace,
+[data-nova='neon'] .chip,
+[data-nova='neon'] .idea,
+[data-nova='neon'] .seg,
+[data-nova='neon'] .seg button {
+  border-radius: 4px;
+}
+[data-nova='neon'] .nova-viz,
+[data-nova='neon'] .nova-trace {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+  background: transparent;
+}
+[data-nova='neon'] .nc-bar {
+  fill: color-mix(in srgb, var(--accent) 25%, transparent);
+  stroke: var(--accent);
+  stroke-width: 1;
+}
+[data-nova='neon'] .nc-line {
+  filter: drop-shadow(0 0 4px var(--accent));
+}
+[data-nova='neon'] .canvas {
+  border-left-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: var(--bg);
+}
+
+/* Respect reduced motion */
+:root[data-motion='reduce'] .nova-bg::before,
+:root[data-motion='reduce'] .nova-bg::after,
+:root[data-motion='reduce'] .nc-bar,
+:root[data-motion='reduce'] .bot-mark,
+:root[data-motion='reduce'] .hero h1 {
+  animation: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .nova-bg::before,
+  .nova-bg::after,
+  .nc-bar,
+  .bot-mark {
+    animation: none !important;
+  }
+}

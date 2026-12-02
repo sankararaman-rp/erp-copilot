@@ -463,6 +463,73 @@ const waitFor = async (fn, ms = 20000) => {
     'UI: deleted company is gone for other users',
     (await ask('show company C010')).dataset.answerKind !== 'db' || !last().textContent.includes('C010'),
   );
+
+  // ---- Nova interface: charts, reasoning steps, canvas, settings filter, palette ----
+  // The previous answer is a long table that may still be streaming; wait until Nova is idle.
+  await waitFor(() => !tid('btn-stop'), 60000);
+  check('UI: Nova uses the aurora style by default', d.documentElement.dataset.nova === 'aurora');
+  m = await ask('revenue by industry');
+  check(
+    'UI: data answer is charted with the table hidden behind a toggle',
+    !!m.querySelector('[data-testid="nova-chart"]') &&
+      m.querySelectorAll('.nc-bar').length >= 2 &&
+      m.querySelector('[data-testid="answer-text"]').classList.contains('hide-table'),
+  );
+  check(
+    'UI: reasoning steps finish with SQL and Run again',
+    m.querySelectorAll('[data-testid="nova-step"][data-state="done"]').length === 4 &&
+      !!m.querySelector('[data-testid="answer-sql"]') &&
+      !!m.querySelector('[data-testid="btn-nova-rerun"]'),
+  );
+  click(m.querySelector('[data-testid="btn-nova-rerun"]'));
+  check(
+    'UI: Run again re-runs the query',
+    await waitFor(() => /re-run/.test(last().querySelector('summary').textContent)),
+  );
+  click(last().querySelector('[data-testid="btn-view-table"]'));
+  check(
+    'UI: table view shows the rows instead of the chart',
+    await waitFor(
+      () =>
+        last().querySelector('[data-testid="nova-chart"]').dataset.view === 'table' &&
+        !last().querySelector('[data-testid="answer-text"]').classList.contains('hide-table'),
+    ),
+  );
+  click(last().querySelector('[data-testid="btn-open-canvas"]'));
+  check(
+    'UI: canvas opens with the full result',
+    await waitFor(() => !!tid('nova-canvas') && d.querySelectorAll('[data-testid="canvas-row"]').length >= 2),
+  );
+  const canvasFilter = tid('canvas-filter');
+  canvasFilter.value = 'zzz-no-match';
+  canvasFilter.dispatchEvent(new w.Event('input', { bubbles: true }));
+  check('UI: canvas filter narrows the rows', d.querySelectorAll('[data-testid="canvas-row"]').length === 0);
+  canvasFilter.value = '';
+  canvasFilter.dispatchEvent(new w.Event('input', { bubbles: true }));
+  click(tid('btn-canvas-close'));
+  check('UI: canvas closes', await waitFor(() => !tid('nova-canvas')));
+
+  click(tid('btn-nova-settings'));
+  await waitFor(() => !!tid('popover-nova'));
+  click(tid('nova-style-neon'));
+  check('UI: Nova settings switch the interface style', await waitFor(() => d.documentElement.dataset.nova === 'neon'));
+  click(tid('nova-feature-charts'));
+  check(
+    'UI: turning off charts removes them',
+    await waitFor(() => !last().querySelector('[data-testid="nova-chart"]') && !!tid('popover-nova')),
+  );
+  click(tid('nova-feature-charts'));
+  click(tid('nova-style-aurora'));
+  await waitFor(() => d.documentElement.dataset.nova === 'aurora');
+
+  const composerInput = tid('input-message');
+  composerInput.value = 'revenue for #glob';
+  composerInput.setSelectionRange(composerInput.value.length, composerInput.value.length);
+  composerInput.dispatchEvent(new w.Event('input', { bubbles: true }));
+  const mention = await waitFor(() => !!tid('company-mention-item'));
+  if (mention) click(tid('company-mention-item'));
+  check('UI: #company mention inserts the company name', mention && /Globex Retail/.test(tid('input-message').value));
+  check('UI: palette button is shown', !!tid('btn-open-palette'));
   await db.collection('auth_oauth_tickets').insertOne({
     ticket: 'oauth-ui-enrollment-test',
     type: 'signup',

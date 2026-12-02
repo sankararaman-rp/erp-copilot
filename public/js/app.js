@@ -155,6 +155,9 @@
     info: 'M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 11v5M12 8v.5',
     play: 'M8 5l11 7-11 7z',
     pause: 'M8 5v14M16 5v14',
+    panel: 'M4 5h16v14H4zM14 5v14M16.5 9h1.5M16.5 12h1.5',
+    table: 'M4 5h16v14H4zM4 10h16M4 15h16M10 5v14',
+    line: 'M3 17l5-6 4 3 5-7 4 4M3 21h18',
   };
   function icon(n, cls) {
     return (
@@ -1261,6 +1264,9 @@ Email,Email,Lowercase and validate format`,
     else r.removeAttribute('data-font');
     if (s.reduceMotion) r.setAttribute('data-motion', 'reduce');
     else r.removeAttribute('data-motion');
+    const style = nova().style;
+    if (style && style !== 'classic') r.setAttribute('data-nova', style);
+    else r.removeAttribute('data-nova');
   }
   if (window.matchMedia)
     matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
@@ -1430,6 +1436,11 @@ Email,Email,Lowercase and validate format`,
       (title || '') +
       '</div><span class="spacer"></span>' +
       (right || '') +
+      (novaOn('palette')
+        ? '<button class="iconbtn pal-btn" data-action="open-palette" data-testid="btn-open-palette" aria-label="Search and commands (Ctrl+K)" title="Search and commands (Ctrl+K)">' +
+          icon('search') +
+          '<kbd>Ctrl K</kbd></button>'
+        : '') +
       '<button class="iconbtn" data-action="toggle-theme" data-testid="btn-theme" aria-label="Switch to ' +
       (resolvedDark() ? 'light' : 'dark') +
       ' theme" title="Switch theme">' +
@@ -1720,7 +1731,9 @@ Email,Email,Lowercase and validate format`,
           '" data-testid="mode-ask" title="Query the company database and every knowledge base">Chat</button><button type="button" data-action="set-mode" data-value="agent" aria-pressed="' +
           (ui.mode === 'agent') +
           '" data-testid="mode-agent" title="Chat with one client agent">Agent</button></div>') +
-      '<span class="spacer"></span><button type="button" class="model-btn" data-action="pop" data-value="model" data-testid="btn-model-picker" aria-label="Model and effort"><span data-testid="model-name">' +
+      '<span class="spacer"></span><button type="button" class="iconbtn nova-btn" data-action="pop" data-value="nova" data-testid="btn-nova-settings" aria-label="Nova interface and features" title="Nova interface and features">' +
+      icon('spark') +
+      '</button><button type="button" class="model-btn" data-action="pop" data-value="model" data-testid="btn-model-picker" aria-label="Model and effort"><span data-testid="model-name">' +
       (ui.model === 'live' ? 'Nova Live' : 'Nova Local') +
       '</span><small data-testid="effort-label">' +
       { low: 'Low', medium: 'Medium', high: 'High' }[ui.effort] +
@@ -1764,6 +1777,7 @@ Email,Email,Lowercase and validate format`,
       plural(scopeDocsFor(agentId).length, 'document') +
       ' in scope</span><span class="spacer"></span><span class="hide-sm">Type / for commands' +
       (chat ? '' : ', @ for agents') +
+      (novaOn('palette') ? ', # for companies' : '') +
       '</span><span data-testid="char-count">' +
       draft.length +
       '/' +
@@ -1813,6 +1827,7 @@ Email,Email,Lowercase and validate format`,
       (chat.temp ? '<span class="pill" data-testid="temp-badge">Temporary</span>' : '');
     return (
       topbar(title, right) +
+      '<div class="chat-split"><div class="chat-col">' +
       '<div class="thread" id="thread" data-testid="message-list"><div class="thread-inner">' +
       (chat.messages.length
         ? chat.messages.map((m, i) => msgHtml(chat, m, i)).join('')
@@ -1822,7 +1837,10 @@ Email,Email,Lowercase and validate format`,
       'Jump to latest</button>' +
       '<div class="composer-dock">' +
       composerHtml(chat.id, chat) +
-      '<p class="disclaimer">Answers come from uploaded documents. Check figures against the source before using them.</p></div>'
+      '<p class="disclaimer">Answers come from uploaded documents. Check figures against the source before using them.</p></div>' +
+      '</div>' +
+      canvasHtml() +
+      '</div>'
     );
   }
   function msgHtml(chat, m, i) {
@@ -3673,6 +3691,7 @@ Email,Email,Lowercase and validate format`,
           )
           .join('')
       );
+    if (p.kind === 'nova') return novaPopHtml();
     if (p.kind === 'agent-pick')
       return (
         '<div class="pop-h">Agents</div>' +
@@ -4135,6 +4154,54 @@ Email,Email,Lowercase and validate format`,
       } else sub = fmtAgo(c.updatedAt);
       items.push({ group: 'Chats', label: c.title, sub, icon: 'chat', run: () => go('chat-' + c.id) });
     });
+    if (novaOn('palette')) {
+      if (q && DB) {
+        try {
+          companiesList()
+            .filter((c) => has(c[1]) || has(c[0]) || has(c[2]))
+            .slice(0, 6)
+            .forEach((c) =>
+              items.push({
+                group: 'Companies',
+                label: c[1],
+                sub: c[0] + ' · ' + [c[2], c[3]].filter(Boolean).join(' · '),
+                icon: 'globe',
+                run: () => startChat('Show company ' + c[0]),
+              }),
+            );
+        } catch (e) {}
+      }
+      NOVA_STYLES.forEach((s) => {
+        if (q && (has(s[1]) || has('style') || has('theme') || has('interface')))
+          items.push({
+            group: 'Nova interface',
+            label: 'Style: ' + s[1],
+            sub: s[2],
+            icon: 'spark',
+            run: () => {
+              nova().style = s[0];
+              save();
+              render();
+            },
+          });
+      });
+      NOVA_FEATURES.forEach((f) => {
+        if (q && (has(f[1]) || has('feature') || has('nova')))
+          items.push({
+            group: 'Nova interface',
+            label: (nova()[f[0]] ? 'Turn off ' : 'Turn on ') + f[1],
+            sub: f[2],
+            icon: 'sliders',
+            run: () => {
+              nova()[f[0]] = !nova()[f[0]];
+              save();
+              render();
+            },
+          });
+      });
+      if (isAdmin() && (has('erp data') || has('collections') || has('admin')))
+        items.push({ group: 'Go to', label: 'ERP Data (admin)', icon: 'book', run: () => go('admin-database') });
+    }
     if (q) {
       state.docs
         .filter((d) => has(d.name))
@@ -4329,6 +4396,7 @@ Email,Email,Lowercase and validate format`,
     }, 24);
   }
   function finishGen(chat, msg) {
+    finishSteps(msg);
     msg.status = 'done';
     ui.gen = null;
     chat.updatedAt = now();
@@ -4820,10 +4888,22 @@ Email,Email,Lowercase and validate format`,
     if (!pop) return;
     let items = null,
       kind = null;
+    const hashM = novaOn('palette') && DB ? v.slice(0, ta.selectionStart).match(/(^|\s)#([\w&.-]*)$/) : null;
     if (/^\/\S*$/.test(v)) {
       kind = 'cmd';
       const q = v.toLowerCase();
       items = COMMANDS.filter((c) => c.cmd.indexOf(q) === 0);
+    } else if (hashM) {
+      kind = 'company';
+      const q = hashM[2].toLowerCase();
+      try {
+        items = companiesList()
+          .filter((c) => c[1].toLowerCase().includes(q) || c[0].toLowerCase().startsWith(q))
+          .slice(0, 8)
+          .map((c) => ({ id: c[0], name: c[1], sub: c[2] + ' · ' + c[3] }));
+      } catch (e) {
+        items = [];
+      }
     } else if (ta.dataset.key === 'home') {
       const m = v.slice(0, ta.selectionStart).match(/(^|\s)@(\w*)$/);
       if (m) {
@@ -4853,15 +4933,27 @@ Email,Email,Lowercase and validate format`,
             '</code><small>' +
             esc((it.args ? it.args + ' · ' : '') + it.desc) +
             '</small></button>'
-          : '<button type="button" class="slash-item" role="option" aria-selected="' +
-            (i === idx) +
-            '" data-action="slash-pick" data-value="' +
-            i +
-            '" data-testid="mention-item">' +
-            avatar(it, 'xs') +
-            '<span>' +
-            esc(it.name) +
-            '</span></button>',
+          : kind === 'company'
+            ? '<button type="button" class="slash-item" role="option" aria-selected="' +
+              (i === idx) +
+              '" data-action="slash-pick" data-value="' +
+              i +
+              '" data-testid="company-mention-item"><code>' +
+              esc(it.id) +
+              '</code><span>' +
+              esc(it.name) +
+              '</span><small>' +
+              esc(it.sub) +
+              '</small></button>'
+            : '<button type="button" class="slash-item" role="option" aria-selected="' +
+              (i === idx) +
+              '" data-action="slash-pick" data-value="' +
+              i +
+              '" data-testid="mention-item">' +
+              avatar(it, 'xs') +
+              '<span>' +
+              esc(it.name) +
+              '</span></button>',
       )
       .join('');
   }
@@ -4872,7 +4964,12 @@ Email,Email,Lowercase and validate format`,
     const it = s.items[i];
     if (!it) return;
     if (s.kind === 'cmd') ta.value = it.cmd + (it.args ? ' ' : '');
-    else {
+    else if (s.kind === 'company') {
+      const pos = ta.selectionStart;
+      const before = ta.value.slice(0, pos).replace(/(^|\s)#([\w&.-]*)$/, '$1' + it.name + ' ');
+      ta.value = before + ta.value.slice(pos);
+      ta.setSelectionRange(before.length, before.length);
+    } else {
       const pos = ta.selectionStart;
       ta.value = ta.value.slice(0, pos).replace(/(^|\s)@(\w*)$/, '$1') + ta.value.slice(pos);
       ui.mode = 'agent';
@@ -6832,6 +6929,7 @@ Email,Email,Lowercase and validate format`,
             ? 'The query returned ' + plural(r.rows.length, 'row') + '.\n' + mdTable(r.cols, r.rows, 50)
             : 'The query returned no rows.',
           sql,
+          table: resultTable(r),
         };
       } catch (e) {
         return { kind: 'db-error', text: 'SQL error: ' + e.message, sql };
@@ -7069,6 +7167,7 @@ Email,Email,Lowercase and validate format`,
           kind: 'db',
           text: r.rows.length ? text + '\n' + mdTable(r.cols, r.rows, max || 25) : 'No matching records found.',
           sql: fillSql(sql, params),
+          table: resultTable(r),
         };
       } catch (e) {
         return { kind: 'db-error', text: 'SQL error: ' + e.message, sql };
@@ -7442,6 +7541,7 @@ Email,Email,Lowercase and validate format`,
     msg.sql = res.sql || null;
     msg.pending = res.pending || null;
     msg.preview = res.preview || null;
+    msg.table = res.table || null;
   }
   async function liveDb(chat, msg, text) {
     const ctl = new AbortController();
@@ -7459,10 +7559,19 @@ Email,Email,Lowercase and validate format`,
         state.usage.liveCalls++;
         const res = sqlCommand(r.sql);
         if (r.note && res.kind === 'db') res.text = r.note + '\n' + res.text;
+        const labels = stepsForResult(res);
+        labels[1] = 'Writing SQL with Nova Live';
+        setSteps(msg, labels, labels.length - 1);
         applyRes(msg, res);
         streamLocal(chat, msg, res.text);
         return;
       }
+      setSteps(
+        msg,
+        ['Understanding the question', 'Not a data question · answering directly', 'Thinking with Nova Live'],
+        2,
+      );
+      patchMsg(chat, msg);
       runLive(chat, msg, text);
       return;
     } catch (err) {
@@ -7475,6 +7584,8 @@ Email,Email,Lowercase and validate format`,
     if (!ui.gen || ui.gen.msgId !== msg.id) return;
     msg.model = 'local';
     const ans = localAnswer(chat, text);
+    const labels = stepsForResult(ans);
+    setSteps(msg, labels, labels.length - 1);
     applyRes(msg, ans);
     msg.followups = ans.followups || [];
     streamLocal(chat, msg, ans.text);
@@ -7512,6 +7623,16 @@ Email,Email,Lowercase and validate format`,
     chat.updatedAt = now();
     state.usage.questions++;
     ui.gen = { chatId: chat.id, msgId: msg.id, timer: null, ctl: null };
+    if (res) {
+      const labels = stepsForResult(res);
+      setSteps(msg, labels, labels.length - 1);
+    } else if (live && chatMode)
+      setSteps(
+        msg,
+        ['Understanding the question', 'Writing SQL with Nova Live', 'Running the query', 'Writing the answer'],
+        1,
+      );
+    else if (live) setSteps(msg, ['Searching the knowledge base', 'Thinking with Nova Live'], 1);
     save();
     render();
     if (res) {
@@ -7525,10 +7646,621 @@ Email,Email,Lowercase and validate format`,
       return;
     }
     const ans = text.startsWith('/') ? runCommand(chat, text) : localAnswer(chat, text);
+    if (!text.startsWith('/')) {
+      const labels = stepsForResult(ans);
+      setSteps(msg, labels, labels.length - 1);
+    }
     applyRes(msg, ans);
     msg.followups = ans.followups || (ans.kind === 'tool' ? [] : buildFollowups(chat, getAgent(chat.agentId), null));
     ui.gen.timer = setTimeout(() => streamLocal(chat, msg, ans.text), 450);
   }
+  /* =================== Nova interface: styles, steps, charts, canvas =================== */
+  // var (not const): these are read by applySettings/topbar, which can run before this line.
+  var NOVA_DEFAULTS = { style: 'aurora', charts: true, steps: true, palette: true, canvas: true, canvasWidth: 460 };
+  var NOVA_STYLES = [
+    ['aurora', 'Aurora glass', 'Animated aurora, frosted glass, glowing Nova orb'],
+    ['neon', 'Minimal neon', 'Near-black HUD, thin neon lines, monospace details'],
+    ['classic', 'Classic', 'The original Copilot look'],
+  ];
+  var NOVA_FEATURES = [
+    ['charts', 'Auto charts', 'Chart data answers, with table toggle and CSV'],
+    ['steps', 'Live reasoning steps', 'Show what Nova is doing, the SQL and Run again'],
+    ['palette', 'Command palette & #mentions', 'Ctrl+K search for companies, #company in the message box'],
+    ['canvas', 'Side canvas', 'Open results in a resizable panel to sort, filter and export'],
+  ];
+  // Returns the saved Nova settings object itself (filled with defaults), so callers can mutate it.
+  function nova() {
+    const s = state.settings.nova || (state.settings.nova = {});
+    const defaults = NOVA_DEFAULTS || {};
+    for (const k in defaults) if (!(k in s)) s[k] = defaults[k];
+    return s;
+  }
+  function novaOn(feature) {
+    return !!nova()[feature];
+  }
+
+  // Result rows kept on a message so charts and the canvas can use them (capped for storage).
+  function resultTable(r) {
+    if (!r || !r.cols || !r.cols.length || !r.rows || !r.rows.length) return null;
+    return { cols: r.cols.slice(), rows: r.rows.slice(0, 500), total: r.rows.length };
+  }
+
+  // ---- Reasoning steps ----
+  function setSteps(msg, labels, active) {
+    msg.steps = labels.map((label, i) => ({ label, state: i < active ? 'done' : i === active ? 'active' : 'pending' }));
+  }
+  function finishSteps(msg) {
+    if (msg.steps) msg.steps.forEach((s) => (s.state = 'done'));
+    msg.elapsed = now() - (msg.ts || now());
+  }
+  function stepsForResult(res) {
+    if (res && res.sql && res.table)
+      return [
+        'Understanding the question',
+        'Writing SQL',
+        'Running the query · ' + plural(res.table.total, 'row'),
+        'Writing the answer',
+      ];
+    if (res && res.sql) return ['Understanding the question', 'Writing SQL', 'Running the query', 'Writing the answer'];
+    if (res && /^db/.test(res.kind || ''))
+      return ['Understanding the question', 'Checking the company database', 'Writing the answer'];
+    return ['Searching the knowledge base', 'Ranking the best passages', 'Writing the answer'];
+  }
+  function stepsHtml(m) {
+    if (!novaOn('steps') || !m.steps || !m.steps.length) return '';
+    const st = m.status || 'done';
+    const list =
+      '<ol class="nova-steps" data-testid="nova-steps">' +
+      m.steps
+        .map(
+          (s) =>
+            '<li class="ns-' +
+            s.state +
+            '" data-testid="nova-step" data-state="' +
+            s.state +
+            '"><span class="ns-dot" aria-hidden="true">' +
+            (s.state === 'done' ? icon('check', 'sm') : '') +
+            '</span>' +
+            esc(s.label) +
+            '</li>',
+        )
+        .join('') +
+      '</ol>';
+    const sqlTools =
+      m.sql && !m.pending
+        ? '<pre class="sql" data-testid="answer-sql">' +
+          esc(m.sql) +
+          '</pre><div class="ns-tools">' +
+          (/^\s*(select|with)\b/i.test(m.sql)
+            ? '<button class="btn sm" data-action="nova-rerun" data-id="' +
+              m.id +
+              '" data-testid="btn-nova-rerun">' +
+              icon('refresh', 'sm') +
+              'Run again</button>'
+            : '') +
+          '<button class="btn sm" data-action="nova-copy-sql" data-id="' +
+          m.id +
+          '" data-testid="btn-nova-copy-sql">' +
+          icon('copy', 'sm') +
+          'Copy SQL</button></div>'
+        : '';
+    if (st === 'thinking' || st === 'streaming') return '<div class="nova-steps-live">' + list + '</div>';
+    return (
+      '<details class="nova-trace" data-testid="nova-trace"><summary>' +
+      icon('spark', 'sm') +
+      'How Nova answered · ' +
+      plural(m.steps.length, 'step') +
+      (m.elapsed ? ' · ' + (m.elapsed / 1000).toFixed(1) + 's' : '') +
+      (m.ranAt ? ' · re-run ' + fmtAgo(m.ranAt) : '') +
+      '</summary>' +
+      list +
+      sqlTools +
+      '</details>'
+    );
+  }
+
+  // ---- Charts ----
+  function chartSpec(t) {
+    if (!t || t.rows.length < 2 || t.rows.length > 60) return null;
+    const isNum = (ci) =>
+      t.rows.some((r) => typeof r[ci] === 'number') && t.rows.every((r) => r[ci] == null || typeof r[ci] === 'number');
+    const idLike = (c) => /(^|_)(id|year|period|number|code)$/.test(c);
+    const labelIdx = t.cols.findIndex((c, i) => !isNum(i) || idLike(c));
+    if (labelIdx < 0) return null;
+    const nums = t.cols.map((c, i) => i).filter((i) => i !== labelIdx && isNum(i) && !idLike(t.cols[i]));
+    if (!nums.length) return null;
+    const line = /date|period|month|year/.test(t.cols[labelIdx]) && t.rows.length > 3;
+    return { labelIdx, nums, line };
+  }
+  function fmtShort(v) {
+    const a = Math.abs(v);
+    if (a >= 1e9) return (v / 1e9).toFixed(1) + 'B';
+    if (a >= 1e6) return (v / 1e6).toFixed(1) + 'M';
+    if (a >= 1e4) return (v / 1e3).toFixed(0) + 'K';
+    return Number.isInteger(v) ? String(v) : v.toFixed(2);
+  }
+  function chartSvg(t, spec, col) {
+    const rows = t.rows.slice(0, spec.line ? 60 : 30);
+    const vals = rows.map((r) => (typeof r[col] === 'number' ? r[col] : 0));
+    const labels = rows.map((r) => String(r[spec.labelIdx] == null ? '—' : r[spec.labelIdx]));
+    const lo = Math.min(0, ...vals),
+      hi = Math.max(0, ...vals),
+      span = hi - lo || 1;
+    const name = esc(t.cols[col].replace(/_/g, ' '));
+    if (spec.line) {
+      const W = 640,
+        H = 230,
+        L = 56,
+        R = 16,
+        T = 14,
+        B = 34;
+      const x = (i) => L + (i * (W - L - R)) / Math.max(1, rows.length - 1);
+      const y = (v) => T + ((hi - v) * (H - T - B)) / span;
+      const pts = vals.map((v, i) => x(i).toFixed(1) + ',' + y(v).toFixed(1)).join(' ');
+      const every = Math.ceil(rows.length / 8);
+      return (
+        '<svg class="nova-chart-svg" viewBox="0 0 ' +
+        W +
+        ' ' +
+        H +
+        '" role="img" aria-label="Line chart of ' +
+        name +
+        '">' +
+        [0, 0.5, 1]
+          .map((f) => {
+            const v = lo + span * f;
+            return (
+              '<line class="nc-grid" x1="' +
+              L +
+              '" x2="' +
+              (W - R) +
+              '" y1="' +
+              y(v) +
+              '" y2="' +
+              y(v) +
+              '"/><text class="nc-axis" x="' +
+              (L - 6) +
+              '" y="' +
+              (y(v) + 4) +
+              '" text-anchor="end">' +
+              fmtShort(v) +
+              '</text>'
+            );
+          })
+          .join('') +
+        '<polyline class="nc-area" points="' +
+        x(0) +
+        ',' +
+        y(lo) +
+        ' ' +
+        pts +
+        ' ' +
+        x(rows.length - 1) +
+        ',' +
+        y(lo) +
+        '"/><polyline class="nc-line" points="' +
+        pts +
+        '"/>' +
+        vals
+          .map(
+            (v, i) =>
+              '<circle class="nc-dot" cx="' +
+              x(i) +
+              '" cy="' +
+              y(v) +
+              '" r="3.5"><title>' +
+              esc(labels[i]) +
+              ': ' +
+              fmtCell(v) +
+              '</title></circle>' +
+              (i % every === 0
+                ? '<text class="nc-axis" x="' +
+                  x(i) +
+                  '" y="' +
+                  (H - 12) +
+                  '" text-anchor="middle">' +
+                  esc(clip(labels[i], 12)) +
+                  '</text>'
+                : ''),
+          )
+          .join('') +
+        '</svg>'
+      );
+    }
+    const W = 640,
+      LW = 170,
+      VW = 70,
+      rowH = 26;
+    const H = rows.length * rowH + 8;
+    const sx = (v) => LW + ((v - lo) * (W - LW - VW)) / span;
+    return (
+      '<svg class="nova-chart-svg" viewBox="0 0 ' +
+      W +
+      ' ' +
+      H +
+      '" role="img" aria-label="Bar chart of ' +
+      name +
+      '"><defs><linearGradient id="nova-grad" x1="0" x2="1"><stop offset="0" class="ng-a"/><stop offset="1" class="ng-b"/></linearGradient></defs>' +
+      rows
+        .map((r, i) => {
+          const v = vals[i],
+            y = 4 + i * rowH,
+            x0 = sx(Math.min(0, v)),
+            w = Math.max(2, Math.abs(sx(v) - sx(0)));
+          return (
+            '<g class="nc-row" style="--i:' +
+            i +
+            '"><text class="nc-label" x="' +
+            (LW - 8) +
+            '" y="' +
+            (y + 16) +
+            '" text-anchor="end">' +
+            esc(clip(labels[i], 24)) +
+            '</text><rect class="nc-bar' +
+            (v < 0 ? ' neg' : '') +
+            '" x="' +
+            x0 +
+            '" y="' +
+            (y + 3) +
+            '" width="' +
+            w +
+            '" height="17" rx="4"><title>' +
+            esc(labels[i]) +
+            ': ' +
+            fmtCell(v) +
+            '</title></rect><text class="nc-value" x="' +
+            (x0 + w + 6) +
+            '" y="' +
+            (y + 16) +
+            '">' +
+            fmtShort(v) +
+            '</text></g>'
+          );
+        })
+        .join('') +
+      '</svg>'
+    );
+  }
+  function chartHtml(m) {
+    if (!novaOn('charts') || !m.table) return '';
+    const spec = chartSpec(m.table);
+    if (!spec) return '';
+    const col = spec.nums.includes(m.chartCol) ? m.chartCol : spec.nums[0];
+    const view = m.view || 'chart';
+    return (
+      '<div class="nova-viz" data-testid="nova-chart" data-view="' +
+      view +
+      '"><div class="nv-bar"><div class="seg" role="group" aria-label="Result view"><button type="button" data-action="nova-view" data-id="' +
+      m.id +
+      '" data-value="chart" aria-pressed="' +
+      (view === 'chart') +
+      '" data-testid="btn-view-chart">' +
+      icon(spec.line ? 'line' : 'chart', 'sm') +
+      'Chart</button><button type="button" data-action="nova-view" data-id="' +
+      m.id +
+      '" data-value="table" aria-pressed="' +
+      (view === 'table') +
+      '" data-testid="btn-view-table">' +
+      icon('table', 'sm') +
+      'Table</button></div>' +
+      (spec.nums.length > 1 && view === 'chart'
+        ? '<div class="nv-metrics">' +
+          spec.nums
+            .map(
+              (ci) =>
+                '<button type="button" class="chip sm" data-action="nova-metric" data-id="' +
+                m.id +
+                '" data-value="' +
+                ci +
+                '" aria-pressed="' +
+                (ci === col) +
+                '" data-testid="chart-metric">' +
+                esc(m.table.cols[ci].replace(/_/g, ' ')) +
+                '</button>',
+            )
+            .join('') +
+          '</div>'
+        : '') +
+      '<span class="spacer"></span><button type="button" class="iconbtn sm" data-action="nova-csv" data-id="' +
+      m.id +
+      '" data-testid="btn-nova-csv" aria-label="Download CSV" title="Download CSV">' +
+      icon('download') +
+      '</button></div>' +
+      (view === 'chart' ? '<div class="nv-chart">' + chartSvg(m.table, spec, col) + '</div>' : '') +
+      '</div>'
+    );
+  }
+  function csvOf(t) {
+    const cell = (v) => {
+      const s = v == null ? '' : String(v);
+      return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    return [t.cols.map(cell).join(',')].concat(t.rows.map((r) => r.map(cell).join(','))).join('\n');
+  }
+  function downloadCsv(t, name) {
+    const blob = new Blob([csvOf(t)], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = (name || 'nova-result') + '.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  // ---- Side canvas ----
+  function canvasMsg() {
+    if (!ui.canvas || !novaOn('canvas') || route.name !== 'chat' || ui.canvas.chatId !== route.id) return null;
+    const chat = getChat(ui.canvas.chatId);
+    const m = chat && chat.messages.find((x) => x.id === ui.canvas.msgId);
+    return m || null;
+  }
+  function openCanvas(chat, m) {
+    ui.canvas = { chatId: chat.id, msgId: m.id, tab: m.table ? 'table' : 'answer', sort: -1, dir: 1, q: '' };
+    render();
+  }
+  function canvasRows(m) {
+    const c = ui.canvas,
+      t = m.table;
+    let rows = t.rows.slice();
+    const q = (c.q || '').trim().toLowerCase();
+    if (q)
+      rows = rows.filter((r) =>
+        r.some((v) =>
+          String(v == null ? '' : v)
+            .toLowerCase()
+            .includes(q),
+        ),
+      );
+    if (c.sort >= 0)
+      rows.sort((a, b) => {
+        const x = a[c.sort],
+          y = b[c.sort];
+        if (x == null) return 1;
+        if (y == null) return -1;
+        return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y))) * c.dir;
+      });
+    return rows;
+  }
+  function canvasTableBody(m) {
+    const rows = canvasRows(m);
+    return (
+      rows
+        .map(
+          (r) => '<tr data-testid="canvas-row">' + r.map((v) => '<td>' + esc(fmtCell(v)) + '</td>').join('') + '</tr>',
+        )
+        .join('') || '<tr><td colspan="' + m.table.cols.length + '" class="muted">No rows match.</td></tr>'
+    );
+  }
+  function canvasHtml() {
+    const m = canvasMsg();
+    if (!m) return '';
+    const c = ui.canvas;
+    const tabs = (
+      m.table
+        ? [
+            ['table', 'Table'],
+            ['chart', 'Chart'],
+          ]
+        : []
+    )
+      .concat(m.sql ? [['sql', 'SQL']] : [])
+      .concat([['answer', 'Answer']]);
+    if (!tabs.some((t) => t[0] === c.tab)) c.tab = tabs[0][0];
+    let body = '';
+    if (c.tab === 'table') {
+      const t = m.table;
+      body =
+        '<div class="cv-tools"><input class="inp sm grow" type="search" id="cv-q" placeholder="Filter rows" value="' +
+        esc(c.q) +
+        '" data-testid="canvas-filter" aria-label="Filter rows"><span class="count" data-testid="canvas-count">' +
+        plural(canvasRows(m).length, 'row') +
+        (t.total > t.rows.length ? ' (first ' + t.rows.length + ' of ' + t.total + ')' : '') +
+        '</span></div><div class="cv-table-wrap"><table class="tbl dense cv-table" data-testid="canvas-table"><thead><tr>' +
+        t.cols
+          .map(
+            (col, i) =>
+              '<th><button type="button" data-action="cv-sort" data-value="' +
+              i +
+              '" data-testid="canvas-sort">' +
+              esc(col.replace(/_/g, ' ')) +
+              (c.sort === i ? (c.dir > 0 ? ' ▲' : ' ▼') : '') +
+              '</button></th>',
+          )
+          .join('') +
+        '</tr></thead><tbody id="cv-tbody">' +
+        canvasTableBody(m) +
+        '</tbody></table></div>';
+    } else if (c.tab === 'chart') {
+      const spec = chartSpec(m.table);
+      body = spec
+        ? '<div class="nv-chart">' +
+          chartSvg(m.table, spec, spec.nums.includes(m.chartCol) ? m.chartCol : spec.nums[0]) +
+          '</div>'
+        : '<p class="muted">This result has no numeric column to chart.</p>';
+    } else if (c.tab === 'sql') body = '<pre class="sql" data-testid="canvas-sql">' + esc(m.sql) + '</pre>';
+    else body = '<div class="md">' + md(m.text) + '</div>';
+    return (
+      '<aside class="canvas" style="width:' +
+      nova().canvasWidth +
+      'px" data-testid="nova-canvas" aria-label="Canvas"><div class="cv-resize" data-testid="canvas-resize" title="Drag to resize"></div><div class="cv-head"><strong>' +
+      icon('panel', 'sm') +
+      'Canvas</strong><div class="seg" role="group" aria-label="Canvas view">' +
+      tabs
+        .map(
+          (t) =>
+            '<button type="button" data-action="cv-tab" data-value="' +
+            t[0] +
+            '" aria-pressed="' +
+            (c.tab === t[0]) +
+            '" data-testid="canvas-tab-' +
+            t[0] +
+            '">' +
+            t[1] +
+            '</button>',
+        )
+        .join('') +
+      '</div><span class="spacer"></span>' +
+      (m.table
+        ? '<button type="button" class="iconbtn sm" data-action="nova-csv" data-id="' +
+          m.id +
+          '" aria-label="Download CSV" title="Download CSV" data-testid="canvas-csv">' +
+          icon('download') +
+          '</button>'
+        : '') +
+      '<button type="button" class="iconbtn sm" data-action="cv-close" aria-label="Close canvas" data-testid="btn-canvas-close">' +
+      icon('x') +
+      '</button></div><div class="cv-body">' +
+      body +
+      '</div></aside>'
+    );
+  }
+  function refreshCanvasBody() {
+    const m = canvasMsg();
+    const tb = $('#cv-tbody');
+    if (!m || !tb || !m.table) return;
+    tb.innerHTML = canvasTableBody(m);
+    const n = $('[data-testid="canvas-count"]');
+    if (n) n.textContent = plural(canvasRows(m).length, 'row');
+  }
+  document.addEventListener('input', (e) => {
+    if (e.target.id === 'cv-q' && ui.canvas) {
+      ui.canvas.q = e.target.value;
+      refreshCanvasBody();
+    }
+  });
+  // Drag the canvas's left edge to resize it.
+  document.addEventListener('mousedown', (e) => {
+    if (!e.target.classList || !e.target.classList.contains('cv-resize')) return;
+    e.preventDefault();
+    const aside = e.target.parentElement;
+    const startX = e.clientX,
+      startW = aside.offsetWidth;
+    const move = (ev) => {
+      aside.style.width = Math.min(Math.max(320, startW + (startX - ev.clientX)), innerWidth * 0.7) + 'px';
+    };
+    const up = () => {
+      document.removeEventListener('mousemove', move);
+      document.removeEventListener('mouseup', up);
+      nova().canvasWidth = aside.offsetWidth;
+      save();
+    };
+    document.addEventListener('mousemove', move);
+    document.addEventListener('mouseup', up);
+  });
+
+  // ---- Nova settings popover and actions ----
+  function novaPopHtml() {
+    const n = nova();
+    return (
+      '<div class="pop-h">Interface style</div>' +
+      NOVA_STYLES.map((s) =>
+        popItem('nova-style', s[0], s[1], { tid: 'nova-style-' + s[0], sub: s[2], checked: n.style === s[0] }),
+      ).join('') +
+      '<div class="pop-sep"></div><div class="pop-h">Features</div>' +
+      NOVA_FEATURES.map((f) =>
+        popItem('nova-toggle', f[0], f[1], { tid: 'nova-feature-' + f[0], sub: f[2], checked: !!n[f[0]] }),
+      ).join('')
+    );
+  }
+  function novaAction(a, el) {
+    const val = el.dataset.value,
+      id = el.dataset.id;
+    const found = id ? findMsg(id) : null;
+    switch (a) {
+      case 'nova-style':
+        nova().style = val;
+        save();
+        render();
+        renderNovaPop();
+        return true;
+      case 'nova-toggle':
+        nova()[val] = !nova()[val];
+        if (val === 'canvas' && !nova().canvas) ui.canvas = null;
+        save();
+        render();
+        renderNovaPop();
+        return true;
+      case 'nova-view':
+        if (found) {
+          found.msg.view = val;
+          save();
+          patchMsg(found.chat, found.msg);
+        }
+        return true;
+      case 'nova-metric':
+        if (found) {
+          found.msg.chartCol = +val;
+          save();
+          patchMsg(found.chat, found.msg);
+          if (canvasMsg() === found.msg) render();
+        }
+        return true;
+      case 'nova-csv':
+        if (found && found.msg.table) {
+          downloadCsv(found.msg.table, 'nova-' + (found.chat.title || 'result').replace(/[^\w-]+/g, '-').slice(0, 40));
+          toast('CSV downloaded');
+        }
+        return true;
+      case 'nova-copy-sql':
+        if (found && found.msg.sql)
+          navigator.clipboard
+            .writeText(found.msg.sql)
+            .then(() => toast('SQL copied'))
+            .catch(() => toast('Couldn’t copy. Select the SQL and copy it manually.', 'error'));
+        return true;
+      case 'nova-rerun':
+        if (found && found.msg.sql && DB) {
+          const res = sqlCommand(found.msg.sql);
+          if (res.kind === 'db') {
+            found.msg.table = res.table || null;
+            found.msg.ranAt = now();
+            save();
+            patchMsg(found.chat, found.msg);
+            if (canvasMsg() === found.msg) render();
+            toast('Query re-run on the latest data: ' + plural(res.table ? res.table.total : 0, 'row'));
+          } else toast(res.text, 'error');
+        }
+        return true;
+      case 'nova-canvas':
+        if (found) openCanvas(found.chat, found.msg);
+        return true;
+      case 'cv-tab':
+        if (ui.canvas) {
+          ui.canvas.tab = val;
+          render();
+        }
+        return true;
+      case 'cv-sort':
+        if (ui.canvas) {
+          const ci = +val;
+          ui.canvas.dir = ui.canvas.sort === ci ? -ui.canvas.dir : 1;
+          ui.canvas.sort = ci;
+          render();
+        }
+        return true;
+      case 'cv-close':
+        ui.canvas = null;
+        render();
+        return true;
+    }
+    return false;
+  }
+  function renderNovaPop() {
+    if (ui.pop && ui.pop.kind === 'nova') renderPop();
+  }
+  // Runs before the main click handler so Nova actions don't fall through to it.
+  document.addEventListener(
+    'click',
+    (e) => {
+      const el = e.target.closest && e.target.closest('[data-action]');
+      if (!el || !/^(nova-|cv-)/.test(el.dataset.action || '')) return;
+      if (el.dataset.action === 'nova-style' || el.dataset.action === 'nova-toggle') e.stopPropagation();
+      if (novaAction(el.dataset.action, el)) e.preventDefault();
+    },
+    true,
+  );
+
   function writeCard(m) {
     const p = m.pending;
     if (!p) return '';
@@ -7634,23 +8366,31 @@ Email,Email,Lowercase and validate format`,
       '</span>' +
       (isDb ? '<span class="model-tag db" data-testid="message-source-db">DATABASE</span>' : '') +
       '</div>';
+    const traced = novaOn('steps') && m.steps && m.steps.length;
+    const chart = st === 'done' ? chartHtml(m) : '';
     if (st === 'thinking')
-      h +=
-        '<div class="thinking" data-testid="thinking-indicator">' +
-        (m.model === 'live'
-          ? 'Thinking with Nova Live…'
-          : chat.agentId
-            ? 'Searching the knowledge base…'
-            : 'Querying the company database…') +
-        '</div>';
+      h += traced
+        ? '<div class="thinking-wrap" data-testid="thinking-indicator">' + stepsHtml(m) + '</div>'
+        : '<div class="thinking" data-testid="thinking-indicator">' +
+          (m.model === 'live'
+            ? 'Thinking with Nova Live…'
+            : chat.agentId
+              ? 'Searching the knowledge base…'
+              : 'Querying the company database…') +
+          '</div>';
+    if (st === 'streaming' && traced) h += stepsHtml(m);
     if (m.text || st === 'streaming')
       h +=
-        '<div class="md" data-testid="answer-text">' +
+        '<div class="md' +
+        (chart && (m.view || 'chart') === 'chart' ? ' hide-table' : '') +
+        '" data-testid="answer-text">' +
         md(m.text) +
         (st === 'streaming' ? '<span class="caret" aria-hidden="true"></span>' : '') +
         '</div>';
+    h += chart;
     if (st === 'done' && m.pending) h += writeCard(m);
-    if (st === 'done' && m.sql && !m.pending)
+    if (st === 'done' && traced) h += stepsHtml(m);
+    else if (st === 'done' && m.sql && !m.pending)
       h +=
         '<details class="sqlbox" data-testid="sql-details"><summary>View SQL</summary><pre class="sql" data-testid="answer-sql">' +
         esc(m.sql) +
@@ -7706,6 +8446,13 @@ Email,Email,Lowercase and validate format`,
         '" data-testid="btn-copy" aria-label="Copy answer" title="Copy">' +
         icon('copy') +
         '</button>' +
+        (novaOn('canvas') && (m.table || (m.text || '').length > 600)
+          ? '<button class="iconbtn sm" data-action="nova-canvas" data-id="' +
+            m.id +
+            '" data-testid="btn-open-canvas" aria-label="Open in canvas" title="Open in canvas">' +
+            icon('panel') +
+            '</button>'
+          : '') +
         (isLast && !busy && !m.pending
           ? '<button class="iconbtn sm" data-action="regenerate" data-id="' +
             m.id +
@@ -7894,7 +8641,10 @@ Email,Email,Lowercase and validate format`,
       appEl.className = (state.settings.sidebarCollapsed ? 'collapsed ' : '') + (ui.sideOpen ? 'side-open' : '');
       appEl.innerHTML =
         sidebarHtml() +
-        '<div class="scrim" data-action="close-side"></div><main class="main" id="main" data-testid="main">' +
+        '<div class="scrim" data-action="close-side"></div><main class="main" id="main" data-testid="main" data-route="' +
+        route.name +
+        '">' +
+        (route.name === 'chat' || route.name === 'new' ? '<div class="nova-bg" aria-hidden="true"></div>' : '') +
         mainHtml() +
         '</main>';
       document.title = pageTitle() + ' · ERP Consultant Copilot';
