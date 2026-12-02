@@ -292,17 +292,28 @@ const waitFor = async (fn, ms = 20000) => {
   w.location.hash = '#admin';
   await waitFor(() => !!tid('adm-ai-dashboard'));
   w.location.hash = '#admin-database';
-  await waitFor(() => !!tid('adm-company-grid'));
-  check(
-    'UI: ERP Data shows company cards',
-    tid('admin-nav-database').textContent.trim() === 'ERP Data' &&
-      d.querySelectorAll('[data-testid="adm-company-card"]').length === 30 &&
-      d.querySelectorAll('[data-testid="adm-collection-card"]').length === 11 &&
-      Array.from(d.querySelectorAll('[data-testid="adm-collection-card"]')).some(
-        (el) => el.dataset.value === 'companies',
-      ),
+  await waitFor(() => !!tid('adm-collection-cards'));
+  const companiesCard = Array.from(d.querySelectorAll('[data-testid="adm-collection-card"]')).find(
+    (el) => el.dataset.value === 'companies',
   );
-  const firstCompany = d.querySelector('[data-testid="adm-company-card"]');
+  check(
+    'UI: ERP Data lists Companies only as a collection card',
+    tid('admin-nav-database').textContent.trim() === 'ERP Data' &&
+      !tid('adm-company-grid') &&
+      d.querySelectorAll('[data-testid="adm-company-card"]').length === 0 &&
+      d.querySelectorAll('[data-testid="adm-collection-card"]').length === 11 &&
+      !!companiesCard &&
+      companiesCard.textContent.includes('30'),
+  );
+  click(companiesCard);
+  await waitFor(() => !!tid('adm-db-grid'));
+  check(
+    'UI: Companies collection lists every company with an Open action',
+    tid('adm-db-table-name').textContent === 'Companies' &&
+      tid('adm-db-row-count').textContent === '30 records' &&
+      d.querySelectorAll('[data-testid="adm-company-open"]').length === 25,
+  );
+  const firstCompany = d.querySelector('[data-testid="adm-company-open"]');
   const firstCompanyId = firstCompany.dataset.id;
   click(firstCompany);
   await waitFor(() => !!tid('adm-company-sections'));
@@ -376,7 +387,12 @@ const waitFor = async (fn, ms = 20000) => {
   click(tid('adm-company-back'));
   await waitFor(() => !!tid('adm-company-sections'));
   click(tid('adm-company-back'));
-  await waitFor(() => !!tid('adm-company-grid'));
+  check(
+    'UI: back from a company returns to the Companies collection',
+    await waitFor(() => !!tid('adm-db-grid') && tid('adm-db-table-name').textContent === 'Companies'),
+  );
+  click(tid('adm-company-back'));
+  check('UI: back from Companies returns to the collection cards', await waitFor(() => !!tid('adm-collection-cards')));
   w.location.hash = '#new';
   await waitFor(() => !!tid('page-home'));
   let m = await ask('delete invoice INV-10005');

@@ -7,8 +7,9 @@ database (30 companies, 11 linked collections, ~4,000 records) stored in **Mongo
 - **Frontend:** plain HTML/CSS/JavaScript in `public/` (no build step)
 - **Admin dashboard:** live receivables, payables and profitability signals with one-click Copilot analysis, alongside recent activity.
 - **ERP Data:** the sample rows in `data/erp_copilot_mysql.sql` are imported into MongoDB.
-  The admin console shows companies as cards, opens company-specific collections, and saves
-  newly created records directly to MongoDB. Chat uses a fresh snapshot from MongoDB for SQL queries.
+  The admin console lists every collection (Companies included) as a card; opening a company
+  from the Companies collection shows only that company's records. New records are saved
+  directly to MongoDB. Chat uses a fresh snapshot from MongoDB for SQL queries.
 
 ## Project structure
 

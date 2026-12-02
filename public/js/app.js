@@ -8269,32 +8269,8 @@ Email,Email,Lowercase and validate format`,
     }
 
     if (!A.company && A.table === 'companies' && !A.allCompanies) {
-      const companies = dbq(
-        'SELECT company_id,name,industry,country,city,currency,implementation_status FROM companies ORDER BY name',
-      );
       return (
-        '<section class="card erp-data-intro"><div><h2>Companies</h2><p class="card-sub">Select a company to browse its ERP records. New records are saved to MongoDB.</p></div><button class="btn primary" data-action="adm-add-record" data-table="companies" data-testid="adm-btn-add-company">' +
-        icon('plus', 'sm') +
-        'Add company</button></section><div class="erp-company-grid" data-testid="adm-company-grid">' +
-        companies.rows
-          .map(
-            (row) =>
-              '<button class="card erp-company-card" data-action="adm-company" data-id="' +
-              esc(row[0]) +
-              '" data-testid="adm-company-card"><span class="erp-company-top"><strong>' +
-              esc(row[1]) +
-              '</strong><span class="badge">' +
-              esc(row[0]) +
-              '</span></span><span class="muted">' +
-              esc([row[2], row[4], row[3]].filter(Boolean).join(' · ')) +
-              '</span><span class="erp-company-bottom"><span>' +
-              esc(row[5] || '—') +
-              '</span><span class="pill">' +
-              esc(row[6] || 'No status') +
-              '</span></span></button>',
-          )
-          .join('') +
-        '</div><div class="erp-section-heading"><div><h2>ERP data collections</h2><p class="card-sub">Browse records by type across all companies.</p></div></div><div class="erp-collection-grid" data-testid="adm-collection-cards">' +
+        '<div class="erp-section-heading"><div><h2>ERP data collections</h2><p class="card-sub">Browse records by type across all companies. Open a company from Companies to see only its records. New records are saved to MongoDB.</p></div></div><div class="erp-collection-grid" data-testid="adm-collection-cards">' +
         TABLES.map((table) => {
           const count = dbq1('SELECT COUNT(*) FROM ' + table);
           const subtitle = ERP_DATA_NOTES[table] || 'Records across all companies';
@@ -8434,7 +8410,13 @@ Email,Email,Lowercase and validate format`,
           (row) =>
             '<tr data-testid="adm-db-row">' +
             row.map((value) => '<td>' + esc(fmtCell(value)) + '</td>').join('') +
-            '<td><button class="btn sm danger-text" data-action="adm-delete-record" data-table="' +
+            '<td>' +
+            (table === 'companies'
+              ? '<button class="btn sm" data-action="adm-company" data-id="' +
+                esc(row[primaryKeyIndex]) +
+                '" data-testid="adm-company-open">Open</button> '
+              : '') +
+            '<button class="btn sm danger-text" data-action="adm-delete-record" data-table="' +
             table +
             '" data-id="' +
             esc(row[primaryKeyIndex]) +
@@ -9161,7 +9143,12 @@ Email,Email,Lowercase and validate format`,
         break;
       case 'adm-company-back':
         if (ui.adm.company && ui.adm.table !== 'companies') ui.adm.table = 'companies';
-        else {
+        else if (ui.adm.company) {
+          // From a company's page back to the Companies collection.
+          ui.adm.company = null;
+          ui.adm.allCompanies = true;
+          ui.adm.table = 'companies';
+        } else {
           ui.adm.company = null;
           ui.adm.allCompanies = false;
           ui.adm.table = 'companies';
