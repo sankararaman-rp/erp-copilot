@@ -5,6 +5,7 @@ database (30 companies, 13 collections, ~4,000 records) stored in **MongoDB**.
 
 - **Backend:** Node.js + Express, MongoDB driver, JWT sign-in, bcrypt password hashes
 - **Frontend:** plain HTML/CSS/JavaScript in `public/` (no build step)
+- **Admin dashboard:** live receivables, payables and profitability signals with one-click Copilot analysis, alongside recent activity.
 - **ERP Data:** the sample rows in `data/erp_copilot_mysql.sql` are imported into MongoDB.
   The admin console shows companies as cards, opens company-specific collections, and saves
   newly created records directly to MongoDB. Chat uses a fresh snapshot from MongoDB for SQL queries.

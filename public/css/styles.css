@@ -981,6 +981,79 @@ input[type='range'] {
   gap: 14px;
   align-items: start;
 }
+.admin-ai-dashboard {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(300px, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.ai-briefing-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+.ai-briefing-header h2 {
+  margin: 8px 0 0;
+}
+.ai-briefing-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+.ai-signal-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.ai-signal-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 14px;
+  color: var(--text);
+  text-align: left;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.ai-signal-card:hover {
+  background: var(--surface-3);
+  border-color: var(--accent);
+}
+.ai-signal-title {
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+.ai-signal-count {
+  font-family: var(--display);
+  font-size: 1.7rem;
+  font-weight: 500;
+  line-height: 1.1;
+}
+.ai-signal-description {
+  min-height: 2.4em;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.ai-signal-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: auto;
+  color: var(--accent);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
 .stack {
   display: flex;
   flex-direction: column;
@@ -2307,6 +2380,17 @@ table.tbl {
   .two {
     grid-template-columns: 1fr;
   }
+  .admin-ai-dashboard {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 620px) {
+  .ai-briefing-header {
+    flex-direction: column;
+  }
+  .ai-signal-grid {
+    grid-template-columns: 1fr;
+  }
 }
 @media (max-width: 820px) {
   #app,
@@ -2780,30 +2864,6 @@ pre.sql {
 }
 .db-tables .pop-item[aria-current='true'] {
   background: var(--surface-3);
-}
-.erp-stat-link {
-  width: 100%;
-  color: var(--text);
-  text-align: left;
-  background: transparent;
-  border: 0;
-  cursor: pointer;
-}
-.erp-stat-link:hover .erp-stat-label strong {
-  color: var(--accent);
-}
-.erp-stat-label {
-  display: flex;
-  flex: 0 0 160px;
-  flex-direction: column;
-  gap: 3px;
-  font-family: var(--mono);
-  font-size: 0.85rem;
-}
-.erp-stat-label small {
-  color: var(--muted);
-  font-family: var(--sans);
-  font-size: 0.76rem;
 }
 .erp-data-intro,
 .erp-detail-toolbar,

@@ -160,14 +160,23 @@ const waitFor = async (fn, ms = 20000) => {
   submit(tid('password-form'));
   check('UI: admin console opens', await waitFor(() => !!tid('admin-layout')));
   check('UI: dashboard shows 30 companies', tid('adm-stat-companies').textContent === '30');
-  const invoiceShortcut = Array.from(d.querySelectorAll('[data-testid="adm-table-size"]')).find(
-    (el) => el.dataset.value === 'invoices',
+  check(
+    'UI: dashboard replaces raw ERP collection lists with live AI signals',
+    !!tid('adm-ai-dashboard') &&
+      !tid('adm-table-sizes') &&
+      d.querySelectorAll('[data-testid="adm-table-size"]').length === 0 &&
+      d.querySelectorAll('[data-testid="adm-ai-signal"]').length === 3 &&
+      Number(tid('adm-stat-ai-signals').textContent) > 0,
   );
-  check('UI: dashboard lists every ERP collection', d.querySelectorAll('[data-testid="adm-table-size"]').length === 13);
-  click(invoiceShortcut);
-  await waitFor(() => !!tid('adm-db-table-name') && tid('adm-db-table-name').textContent === 'Invoices');
-  check('UI: dashboard collection shortcut opens records', !!tid('adm-db-grid'));
-  click(tid('adm-company-back'));
+  click(tid('adm-ai-briefing-action'));
+  const briefingReady = await waitFor(() => !!tid('page-home') && !!tid('input-message'));
+  check(
+    'UI: AI briefing action opens chat with a useful prompt',
+    briefingReady && tid('input-message').value.toLowerCase().includes('executive briefing'),
+  );
+  w.location.hash = '#admin';
+  await waitFor(() => !!tid('adm-ai-dashboard'));
+  w.location.hash = '#admin-database';
   await waitFor(() => !!tid('adm-company-grid'));
   check(
     'UI: ERP Data shows company cards',

@@ -8411,9 +8411,42 @@ Email,Email,Lowercase and validate format`,
       body = '';
     if (tab === 'dashboard') {
       title = 'Dashboard';
-      const rows = DB ? TABLES.map((t) => [t, dbq1('SELECT COUNT(*) FROM ' + t)]) : [];
-      const total = rows.reduce((s, x) => s + x[1], 0);
-      const max = Math.max(1, ...rows.map((x) => x[1]));
+      const overdueInvoices = DB
+        ? dbq1("SELECT COUNT(*) FROM invoices WHERE LOWER(COALESCE(status, '')) = 'overdue'")
+        : 0;
+      const overdueBills = DB ? dbq1("SELECT COUNT(*) FROM bills WHERE LOWER(COALESCE(status, '')) = 'overdue'") : 0;
+      const lossMakingCompanies = DB
+        ? dbq1('SELECT COUNT(DISTINCT company_id) FROM financial_statements WHERE net_income < 0')
+        : 0;
+      const aiSignalCount = overdueInvoices + overdueBills + lossMakingCompanies;
+      const briefingPrompt =
+        'Using the live ERP data, create an executive briefing. Summarize overdue receivables and payables, highlight companies with negative net income, and recommend the three highest-priority actions. Group financial figures by company and currency.';
+      const aiSignals = [
+        {
+          key: 'receivables',
+          title: 'Receivables radar',
+          count: overdueInvoices,
+          description: 'Overdue invoices to prioritize',
+          prompt:
+            'Analyze invoices with status Overdue. Rank them by total within each company and currency. Show invoice and customer IDs, due dates, and a suggested collection priority.',
+        },
+        {
+          key: 'payables',
+          title: 'Payables watch',
+          count: overdueBills,
+          description: 'Overdue bills to review',
+          prompt:
+            'Analyze bills with status Overdue. Rank them by total within each company and currency. Show bill and vendor IDs and suggest a payment priority.',
+        },
+        {
+          key: 'profitability',
+          title: 'Profitability watch',
+          count: lossMakingCompanies,
+          description: 'Companies reporting a net loss',
+          prompt:
+            'Review financial statements by company and fiscal year. Identify companies with negative net income or worsening net income year over year, show the figures, and suggest what to investigate.',
+        },
+      ];
       body =
         '<div class="stats" data-testid="admin-stats"><div class="stat"><b data-testid="adm-stat-users">' +
         state.users.length +
@@ -8429,28 +8462,35 @@ Email,Email,Lowercase and validate format`,
         state.chats.length +
         '</b><span>Chats, all users</span></div><div class="stat"><b data-testid="adm-stat-companies">' +
         (DB ? dbq1('SELECT COUNT(*) FROM companies') : 0) +
-        '</b><span>Companies</span></div><div class="stat"><b data-testid="adm-stat-rows">' +
-        total.toLocaleString('en-US') +
-        '</b><span>ERP records</span></div></div>' +
-        '<div class="two"><section class="card"><h2>ERP data collections</h2><div class="list-rows" style="margin-top:8px" data-testid="adm-table-sizes">' +
-        rows
+        '</b><span>Companies</span></div><div class="stat"><b data-testid="adm-stat-ai-signals">' +
+        aiSignalCount.toLocaleString('en-US') +
+        '</b><span>AI signals</span></div></div>' +
+        '<div class="admin-ai-dashboard" data-testid="adm-ai-dashboard"><section class="card ai-briefing-card"><div class="ai-briefing-header"><div><span class="ai-briefing-kicker">' +
+        icon('spark', 'sm') +
+        'AI COMMAND CENTER</span><h2>Operations briefing</h2><p class="card-sub">Live ERP signals with one-click Copilot analysis.</p></div><button class="btn primary" data-action="adm-try-chat" data-value="' +
+        esc(briefingPrompt) +
+        '" data-testid="adm-ai-briefing-action">' +
+        icon('spark', 'sm') +
+        'Generate briefing</button></div><div class="ai-signal-grid" data-testid="adm-ai-signals">' +
+        aiSignals
           .map(
-            (x) =>
-              '<button class="erp-stat-link" data-action="adm-open-collection" data-value="' +
-              x[0] +
-              '" data-testid="adm-table-size"><span class="erp-stat-label"><strong>' +
-              esc(ERP_DATA_LABELS[x[0]] || x[0]) +
-              '</strong><small>' +
-              (x[0] === 'fx_rates' ? 'Global reference data' : 'Across all companies') +
-              '</small></span><span class="meter" style="flex:1"><i style="width:' +
-              Math.max(2, (x[1] / max) * 100) +
-              '%"></i></span><span class="badge">' +
-              x[1] +
+            (signal) =>
+              '<button class="ai-signal-card" data-action="adm-try-chat" data-value="' +
+              esc(signal.prompt) +
+              '" data-signal="' +
+              signal.key +
+              '" data-testid="adm-ai-signal"><span class="ai-signal-title">' +
+              esc(signal.title) +
+              '</span><strong class="ai-signal-count">' +
+              signal.count.toLocaleString('en-US') +
+              '</strong><small class="ai-signal-description">' +
+              esc(signal.description) +
+              '</small><span class="ai-signal-action">Ask Copilot ' +
+              icon('right', 'sm') +
               '</span></button>',
           )
           .join('') +
-        '</div></section>' +
-        '<section class="card"><h2>Recent activity</h2><div class="list-rows" style="margin-top:8px" data-testid="adm-recent-audit">' +
+        '</div></section><section class="card"><h2>Recent activity</h2><div class="list-rows" style="margin-top:8px" data-testid="adm-recent-audit">' +
         (state.audit
           .slice(0, 8)
           .map(
@@ -9147,13 +9187,6 @@ Email,Email,Lowercase and validate format`,
         ui.adm.page = 0;
         ui.adm.dq = '';
         render();
-        break;
-      case 'adm-open-collection':
-        ui.adm.company = null;
-        ui.adm.table = val;
-        ui.adm.page = 0;
-        ui.adm.dq = '';
-        location.hash = '#admin-database';
         break;
       case 'adm-add-record':
         openModal({
