@@ -282,14 +282,40 @@ router.post(
     if (!['delete', 'update', 'insert'].includes(verb)) {
       return res.status(400).json({ error: 'validation', message: 'Unknown change type.' });
     }
+    if (!deletes || typeof deletes !== 'object' || !upserts || typeof upserts !== 'object') {
+      return res.status(400).json({ error: 'validation', message: 'No changes were sent.' });
+    }
     const tables = [...Object.keys(deletes), ...Object.keys(upserts)];
-    const bad = tables.find((t) => !PK[t]);
+    const bad = tables.find((t) => !Object.prototype.hasOwnProperty.call(PK, t));
     if (bad) return res.status(400).json({ error: 'validation', message: `Unknown table “${bad}”.` });
     const count = (o) => Object.values(o).reduce((n, a) => n + (Array.isArray(a) ? a.length : 0), 0);
     const ops = count(deletes) + count(upserts);
     if (!ops) return res.status(400).json({ error: 'validation', message: 'No changes were sent.' });
     if (ops > MAX_OPS)
       return res.status(413).json({ error: 'too_large', message: `A change can touch at most ${MAX_OPS} rows.` });
+
+    // Only plain values in known columns reach MongoDB: no operators, nested objects or extra fields.
+    const isPlain = (v) => v === null || ['string', 'number', 'boolean'].includes(typeof v);
+    const metadata = await getTableMetadata();
+    for (const [t, ids] of Object.entries(deletes)) {
+      if (!Array.isArray(ids) || !ids.every((id) => isPlain(id) && id !== null)) {
+        return res.status(400).json({ error: 'validation', message: `Record IDs for “${t}” must be plain values.` });
+      }
+    }
+    for (const [t, docs] of Object.entries(upserts)) {
+      const columns = new Set(metadata[t].columns.map((c) => c.name));
+      if (!Array.isArray(docs))
+        return res.status(400).json({ error: 'validation', message: `Rows for “${t}” must be a list.` });
+      for (const d of docs) {
+        if (!d || typeof d !== 'object' || Array.isArray(d)) {
+          return res.status(400).json({ error: 'validation', message: `Rows for “${t}” must be objects.` });
+        }
+        const bad = Object.entries(d).find(([k, v]) => k !== '_id' && (!columns.has(k) || !isPlain(v)));
+        if (bad) {
+          return res.status(400).json({ error: 'validation', message: `Field “${bad[0]}” is not valid for ${t}.` });
+        }
+      }
+    }
 
     const db = getDb();
     const result = { deleted: {}, upserted: {} };
@@ -310,7 +336,7 @@ router.post(
         result.upserted[t] = writes.length;
       }
     }
-    await logEvent(req.user, `db_${verb}`, `${summary || ''} ${sql || ''}`.trim());
+    await logEvent(req.user, `db_${verb}`, `${String(summary || '')} ${String(sql || '')}`.trim());
     res.json({ ok: true, ...result });
   }),
 );

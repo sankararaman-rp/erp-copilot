@@ -16,13 +16,6 @@
       "program": "${workspaceFolder}/scripts/seed.js",
       "envFile": "${workspaceFolder}/.env",
       "console": "integratedTerminal"
-    },
-    {
-      "type": "node",
-      "request": "launch",
-      "name": "Run tests",
-      "program": "${workspaceFolder}/tests/e2e.test.js",
-      "console": "integratedTerminal"
     }
   ]
 }

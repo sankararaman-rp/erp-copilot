@@ -1,9 +1,10 @@
-# Runs MongoDB and the app together: docker compose up --build
+# Runs MongoDB and the app together: JWT_SECRET=<long random value> docker compose up --build
 services:
   mongo:
     image: mongo:7
+    # Only reachable from this machine; MongoDB here has no password, so never publish it to the network.
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     volumes:
       - mongo-data:/data/db
   app:
@@ -13,8 +14,13 @@ services:
     environment:
       MONGODB_URI: mongodb://mongo:27017
       MONGODB_DB: erp_copilot
-      JWT_SECRET: ${JWT_SECRET:-please-change-this-secret}
-      DEMO_SSO: "true"
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET to a random value of at least 32 characters}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
+      # The first administrator (demo accounts are off in production).
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      # Running locally without a proxy in front: trust no forwarding headers.
+      TRUST_PROXY: "0"
     depends_on:
       - mongo
 volumes:

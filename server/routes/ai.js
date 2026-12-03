@@ -17,6 +17,9 @@ const MAX_TOKENS = { quick: 2048, default: 4096, complex: 8192 };
 const recent = new Map();
 function rateLimited(userId) {
   const now = Date.now();
+  if (recent.size > 1000) {
+    for (const [id, times] of recent) if (!times.some((t) => now - t < RATE_LIMIT.windowMs)) recent.delete(id);
+  }
   const hits = (recent.get(userId) || []).filter((t) => now - t < RATE_LIMIT.windowMs);
   if (hits.length >= RATE_LIMIT.max) return true;
   hits.push(now);

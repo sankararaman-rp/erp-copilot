@@ -6,17 +6,27 @@ const bcrypt = require('bcryptjs');
 const { getDb } = require('../db');
 const config = require('../config');
 const { ALLOW_SIGNUP } = config;
-const { requireAuth, publicUser, signToken } = require('../middleware/auth');
+const { requireAuth, publicUser, signToken, revokeSessions } = require('../middleware/auth');
 const { logEvent } = require('../audit');
 const { getPolicy } = require('../policy');
-const { ah, EMAIL_RE, rid } = require('../util');
+const { ah, EMAIL_RE, rid, BCRYPT_ROUNDS, passwordProblem } = require('../util');
 
 const MAX_ATTEMPTS = 5;
 const LOCK_MS = 30 * 1000;
+const ATTEMPT_TTL = 15 * 60 * 1000;
+// Compared against when the email has no password, so a reply takes as long whether or not the account exists.
+const DUMMY_HASH = bcrypt.hashSync(crypto.randomBytes(16).toString('hex'), BCRYPT_ROUNDS);
 const OAUTH_COOKIE = 'erp_oauth_ticket';
 const OAUTH_STATE_TTL = 10 * 60 * 1000;
 const OAUTH_TICKET_TTL = 5 * 60 * 1000;
-const attempts = new Map(); // email -> { count, lockUntil } (in memory; resets on restart)
+const attempts = new Map(); // email -> { count, lockUntil, ts } (in memory; resets on restart)
+
+// Forget old entries so random emails can't grow the map without bound.
+function pruneAttempts() {
+  if (attempts.size < 1000) return;
+  const now = Date.now();
+  for (const [email, a] of attempts) if (a.lockUntil <= now && now - a.ts > ATTEMPT_TTL) attempts.delete(email);
+}
 
 const users = () => getDb().collection('users');
 const oauthStates = () => getDb().collection('auth_oauth_states');
@@ -302,7 +312,8 @@ router.post(
     if (!EMAIL_RE.test(email))
       return res.status(400).json({ error: 'validation', message: 'Enter a valid email address.' });
     const u = await users().findOne({ email });
-    res.json(u ? { exists: true, email: u.email, name: u.name, provider: u.provider } : { exists: false });
+    // Only what the sign-in page needs: never the account holder's name.
+    res.json(u ? { exists: true, email: u.email, provider: u.provider } : { exists: false });
   }),
 );
 
@@ -322,13 +333,19 @@ router.post(
         retryAfter: Math.ceil((a.lockUntil - Date.now()) / 1000),
       });
     }
+    if (Buffer.byteLength(password, 'utf8') > 1024) {
+      return res.status(400).json({ error: 'validation', message: 'Email and password are required.' });
+    }
     const user = await users().findOne({ email });
-    const ok = user && user.passwordHash && (await bcrypt.compare(password, user.passwordHash));
+    const hash = user && user.passwordHash ? user.passwordHash : DUMMY_HASH;
+    const ok = (await bcrypt.compare(password, hash)) && hash !== DUMMY_HASH;
     if (!ok) {
       a.count += 1;
+      a.ts = Date.now();
+      pruneAttempts();
       await logEvent(email, 'login_failed', 'Incorrect email or password');
       if (a.count >= MAX_ATTEMPTS) {
-        attempts.set(email, { count: 0, lockUntil: Date.now() + LOCK_MS });
+        attempts.set(email, { count: 0, lockUntil: Date.now() + LOCK_MS, ts: Date.now() });
         return res
           .status(423)
           .json({ error: 'locked', message: 'Too many failed attempts.', retryAfter: LOCK_MS / 1000 });
@@ -371,13 +388,9 @@ router.post(
     else if (await users().findOne({ email }))
       fields.email = 'An account with this email already exists. Sign in instead.';
     if (!password) fields.password = 'Password is required';
-    else if (
-      password.length < 8 ||
-      Buffer.byteLength(password, 'utf8') > 72 ||
-      !/[a-z]/i.test(password) ||
-      !/\d/.test(password)
-    ) {
-      fields.password = 'Use 8 to 72 bytes with at least one letter and one number';
+    else {
+      const weak = passwordProblem(password, { email, name });
+      if (weak) fields.password = weak;
     }
     if (Object.keys(fields).length) {
       return res.status(400).json({ error: 'validation', message: 'Check the highlighted fields.', fields });
@@ -390,7 +403,7 @@ router.post(
       role: 'user', // never taken from the request, so nobody can sign themselves up as admin
       provider: 'email',
       status: 'active',
-      passwordHash: await bcrypt.hash(password, 10),
+      passwordHash: await bcrypt.hash(password, BCRYPT_ROUNDS),
       createdAt: Date.now(),
       lastLogin: null,
     };
@@ -547,14 +560,8 @@ router.post(
     const confirmation = String(body.confirmPassword || '');
     const fields = {};
     if (name.length < 2 || name.length > 60) fields.name = 'Name must be 2 to 60 characters';
-    if (
-      password.length < 8 ||
-      Buffer.byteLength(password, 'utf8') > 72 ||
-      !/[a-z]/i.test(password) ||
-      !/\d/.test(password)
-    ) {
-      fields.password = 'Use 8 to 72 bytes with at least one letter and one number';
-    }
+    const weak = passwordProblem(password, { email: ticket.email, name });
+    if (weak) fields.password = weak;
     if (password !== confirmation) fields.confirmPassword = 'Passwords do not match';
     if (Object.keys(fields).length) {
       return res.status(400).json({ error: 'validation', message: 'Check the highlighted fields.', fields });
@@ -574,7 +581,7 @@ router.post(
     let user = claimed.userId
       ? await users().findOne({ id: claimed.userId })
       : await users().findOne({ email: claimed.email });
-    const passwordHash = await bcrypt.hash(password, 10);
+    const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
     if (user) {
       if (user.status !== 'active') {
         return res
@@ -641,7 +648,9 @@ router.post(
     const action = String((req.body && req.body.action) || '');
     if (!['logout', 'agent_deleted'].includes(action))
       return res.status(400).json({ error: 'validation', message: 'Unknown event.' });
-    await logEvent(req.user, action, req.body.detail);
+    await logEvent(req.user, action, String(req.body.detail || '').slice(0, 500));
+    // Signing out ends the session on the server too, so a copied token stops working.
+    if (action === 'logout') await revokeSessions(req.user.id);
     res.json({ ok: true });
   }),
 );

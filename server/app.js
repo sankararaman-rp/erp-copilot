@@ -1,10 +1,76 @@
 // Builds the Express app: JSON API under /api, the web app from /public.
 const express = require('express');
 const path = require('path');
+const helmet = require('helmet');
+const { rateLimit } = require('express-rate-limit');
+const config = require('./config');
+
+const tooMany = (req, res) =>
+  res.status(429).json({ error: 'rate_limited', message: 'Too many requests. Wait a moment and try again.' });
 
 function createApp() {
   const app = express();
   app.disable('x-powered-by');
+  // Render and most hosts terminate TLS in a proxy; trust exactly one hop so req.ip is the client's.
+  if (config.TRUST_PROXY) app.set('trust proxy', config.TRUST_PROXY);
+
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        useDefaults: false,
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'"],
+          // The UI sets CSS variables through style="" attributes; no inline <script> is allowed.
+          styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+          fontSrc: ["'self'", 'https://fonts.gstatic.com'],
+          imgSrc: ["'self'", 'data:', 'blob:'],
+          connectSrc: ["'self'"],
+          objectSrc: ["'none'"],
+          baseUri: ["'self'"],
+          formAction: ["'self'"],
+          frameAncestors: ["'none'"],
+          ...(config.IS_PROD ? { upgradeInsecureRequests: [] } : {}),
+        },
+      },
+      // Only send HSTS where the site is served over HTTPS.
+      strictTransportSecurity: config.APP_BASE_URL.startsWith('https://')
+        ? { maxAge: 31536000, includeSubDomains: true }
+        : false,
+      referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+      crossOriginEmbedderPolicy: false, // Google Fonts are not served with CORP headers
+    }),
+  );
+  app.use((req, res, next) => {
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
+    next();
+  });
+
+  // Brute-force protection for sign-in style endpoints (per IP, 15 minutes) and a general API ceiling.
+  const authLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: config.AUTH_RATE_LIMIT,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    handler: tooMany,
+  });
+  const apiLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: config.API_RATE_LIMIT,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    handler: tooMany,
+  });
+  app.use('/api', apiLimiter);
+  for (const p of ['/api/auth/login', '/api/auth/check-email', '/api/auth/register', '/api/auth/oauth']) {
+    app.use(p, authLimiter);
+  }
+
+  // API responses carry personal and business data: never cache them.
+  app.use('/api', (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
   app.use(express.json({ limit: '5mb' }));
 
   app.get('/api/health', (req, res) => res.json({ ok: true }));
@@ -16,10 +82,18 @@ function createApp() {
   app.use('/api', (req, res) => res.status(404).json({ error: 'not_found', message: 'Unknown API route.' }));
 
   // SQL engine used by the browser to answer Chat questions over the snapshot.
-  app.use('/vendor', express.static(path.join(__dirname, '..', 'node_modules', 'sql.js', 'dist')));
+  app.use('/vendor', express.static(path.join(__dirname, '..', 'node_modules', 'sql.js', 'dist'), { index: false }));
   app.use(express.static(path.join(__dirname, '..', 'public')));
 
   app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    // Malformed or oversized request bodies are client errors, not server faults.
+    if (err && err.type === 'entity.parse.failed') {
+      return res.status(400).json({ error: 'bad_json', message: 'The request body is not valid JSON.' });
+    }
+    if (err && err.type === 'entity.too.large') {
+      return res.status(413).json({ error: 'too_large', message: 'The request is too large.' });
+    }
     console.error(err);
     res.status(500).json({ error: 'server_error', message: 'Something went wrong on the server.' });
   });

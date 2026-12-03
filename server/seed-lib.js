@@ -5,6 +5,8 @@ const initSqlJs = require('sql.js');
 const bcrypt = require('bcryptjs');
 const { PK, LEGACY_TABLES, ERP_SCHEMA_VERSION } = require('./erp');
 const { DEFAULT_POLICY } = require('./policy');
+const config = require('./config');
+const { EMAIL_RE, rid, BCRYPT_ROUNDS, passwordProblem } = require('./util');
 
 const SQL_FILE = path.join(__dirname, '..', 'data', 'erp_copilot_mysql.sql');
 
@@ -151,23 +153,75 @@ const DEMO_USERS = [
   },
 ];
 
+// Demo accounts have passwords published in the README. When they are turned off (the production
+// default), any demo account that still uses its published password is suspended and signed out.
+async function lockDemoAccounts(col) {
+  for (const demo of DEMO_USERS) {
+    const u = await col.findOne({ email: demo.email });
+    if (!u || u.status !== 'active' || !u.passwordHash) continue;
+    if (!(await bcrypt.compare(demo.password, u.passwordHash))) continue;
+    await col.updateOne({ id: u.id }, { $set: { status: 'suspended' }, $inc: { tokenVersion: 1 } });
+    console.warn(
+      `[seed] Suspended demo account ${demo.email}: its password is public. Set DEMO_ACCOUNTS=true to allow it.`,
+    );
+  }
+}
+
+// Creates the first real administrator from ADMIN_EMAIL / ADMIN_PASSWORD if that email has no account yet.
+async function ensureAdmin(col) {
+  const { ADMIN_EMAIL, ADMIN_PASSWORD, ADMIN_NAME } = config;
+  if (!ADMIN_EMAIL) return 0;
+  if (await col.findOne({ email: ADMIN_EMAIL })) return 0;
+  const problem = !EMAIL_RE.test(ADMIN_EMAIL)
+    ? 'ADMIN_EMAIL is not a valid email address'
+    : passwordProblem(ADMIN_PASSWORD, { email: ADMIN_EMAIL, name: ADMIN_NAME });
+  if (problem) {
+    console.warn(`[seed] Admin account not created: ${problem}.`);
+    return 0;
+  }
+  await col.insertOne({
+    id: rid('u'),
+    name: ADMIN_NAME,
+    email: ADMIN_EMAIL,
+    role: 'admin',
+    provider: 'email',
+    status: 'active',
+    passwordHash: await bcrypt.hash(ADMIN_PASSWORD, BCRYPT_ROUNDS),
+    createdAt: Date.now(),
+    lastLogin: null,
+  });
+  console.log(`[seed] Created administrator ${ADMIN_EMAIL}`);
+  return 1;
+}
+
 async function seedUsers(db, { reset = false } = {}) {
   const col = db.collection('users');
   if (reset) await col.deleteMany({});
-  if ((await col.countDocuments({})) > 0) return 0;
-  const docs = [];
-  for (const { password, ...u } of DEMO_USERS) {
-    docs.push({
-      ...u,
-      passwordHash: password ? await bcrypt.hash(password, 10) : null,
-      createdAt: Date.now(),
-      lastLogin: null,
-    });
-  }
-  await col.insertMany(docs);
   await col.createIndex({ email: 1 }, { unique: true });
   await col.createIndex({ id: 1 }, { unique: true });
-  return docs.length;
+  let created = 0;
+  if (config.DEMO_ACCOUNTS) {
+    if ((await col.countDocuments({})) === 0) {
+      const docs = [];
+      for (const { password, ...u } of DEMO_USERS) {
+        docs.push({
+          ...u,
+          passwordHash: password ? await bcrypt.hash(password, BCRYPT_ROUNDS) : null,
+          createdAt: Date.now(),
+          lastLogin: null,
+        });
+      }
+      await col.insertMany(docs);
+      created += docs.length;
+    }
+  } else {
+    await lockDemoAccounts(col);
+  }
+  created += await ensureAdmin(col);
+  if (!config.DEMO_ACCOUNTS && (await col.countDocuments({ role: 'admin', status: 'active' })) === 0) {
+    console.warn('[seed] No active administrator. Set ADMIN_EMAIL and ADMIN_PASSWORD to create one.');
+  }
+  return created;
 }
 
 async function seedPolicy(db, { reset = false } = {}) {
@@ -189,7 +243,7 @@ async function ensureSeed(db) {
   }
   await ensureErpIndexes(db);
   const n = await seedUsers(db);
-  if (n) console.log(`[seed] Created ${n} demo users`);
+  if (n) console.log(`[seed] Created ${n} user account(s)`);
   await seedPolicy(db);
 }
 

@@ -12,7 +12,7 @@ router.use(requireAuth, requireAdmin);
 router.get(
   '/audit',
   ah(async (req, res) => {
-    const limit = Math.min(Number(req.query.limit) || 500, 2000);
+    const limit = Math.max(1, Math.min(Math.floor(Number(req.query.limit)) || 500, 2000));
     const audit = await getDb()
       .collection('audit_log')
       .find({}, { projection: { _id: 0 } })

@@ -9689,7 +9689,7 @@ Email,Email,Lowercase and validate format`,
             (e.password ? ' invalid' : '') +
             '" id="xu-pw" name="password" type="password" data-testid="adm-input-user-password">' +
             fieldErr(e, 'password', 'adm-error-user-password') +
-            '<div class="help"><span>At least 8 characters with a letter and a number.</span></div>') +
+            '<div class="help"><span>At least 10 characters with a letter and a number.</span></div>') +
         '</div><div class="modal-foot"><button type="button" class="btn" data-action="close-modal" data-testid="btn-cancel">Cancel</button><button class="btn primary" data-testid="adm-btn-save-user">' +
         (m.id ? 'Save changes' : 'Add user') +
         '</button></div></form>'
@@ -10271,12 +10271,12 @@ Email,Email,Lowercase and validate format`,
       if (!id) {
         if (!v.password) errs.password = 'Password is required for email sign-in';
         else if (
-          v.password.length < 8 ||
+          v.password.length < 10 ||
           utf8Length(v.password) > 72 ||
           !/[a-z]/i.test(v.password) ||
           !/\d/.test(v.password)
         )
-          errs.password = 'Use 8 to 72 bytes with a letter and a number';
+          errs.password = 'Use 10 to 72 bytes with a letter and a number';
       }
       if (ex && ex.role === 'admin' && v.role !== 'admin') {
         if (ex.id === session.userId) errs.role = 'You can’t remove your own admin role';
@@ -10925,7 +10925,9 @@ Email,Email,Lowercase and validate format`,
                 'This account signs in with ' + cap1(r.provider) + '. Use Continue with ' + cap1(r.provider) + '.';
             else {
               L.step = 'password';
-              state.users = [{ id: 'pending', name: r.name, email: r.email, provider: r.provider }];
+              state.users = [
+                { id: 'pending', name: r.name || r.email.split('@')[0], email: r.email, provider: r.provider },
+              ];
             }
             render();
             if (L.step === 'password')
@@ -10989,12 +10991,12 @@ Email,Email,Lowercase and validate format`,
         const fields = {};
         if (body.name.length < 2 || body.name.length > 60) fields.name = 'Name must be 2 to 60 characters';
         if (
-          body.password.length < 8 ||
+          body.password.length < 10 ||
           utf8Length(body.password) > 72 ||
           !/[a-z]/i.test(body.password) ||
           !/\d/.test(body.password)
         ) {
-          fields.password = 'Use 8 to 72 bytes with at least one letter and one number';
+          fields.password = 'Use 10 to 72 bytes with at least one letter and one number';
         }
         if (body.password !== body.confirmPassword) fields.confirmPassword = 'Passwords do not match';
         L.errors = fields;
@@ -11199,7 +11201,7 @@ Email,Email,Lowercase and validate format`,
         'password',
         'password',
         'Password',
-        'Password (8+ characters, a letter and a number)',
+        'Password (10+ characters, a letter and a number)',
         'new-password',
         '',
       ) +
@@ -11269,12 +11271,12 @@ Email,Email,Lowercase and validate format`,
       else if (!EMAIL_RE.test(v.email)) errs.email = 'Enter a valid email address';
       if (!v.password) errs.password = 'Password is required';
       else if (
-        v.password.length < 8 ||
+        v.password.length < 10 ||
         utf8Length(v.password) > 72 ||
         !/[a-z]/i.test(v.password) ||
         !/\d/.test(v.password)
       ) {
-        errs.password = 'Use 8 to 72 bytes with a letter and a number';
+        errs.password = 'Use 10 to 72 bytes with a letter and a number';
       }
       if (!v.confirm) errs.confirm = 'Confirm your password';
       else if (v.confirm !== v.password) errs.confirm = 'Passwords don’t match';

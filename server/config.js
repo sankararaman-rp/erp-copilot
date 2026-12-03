@@ -29,12 +29,37 @@ const config = {
   AI_WEB_SEARCH: (process.env.AI_WEB_SEARCH || 'auto').toLowerCase(),
   // Lets visitors create their own account (always with the User role).
   ALLOW_SIGNUP: (process.env.ALLOW_SIGNUP || 'true') === 'true',
-  // Temporary password an admin sets with "Reset password".
-  RESET_PASSWORD: process.env.RESET_PASSWORD || 'Temp@1234',
 };
 
-if (config.JWT_SECRET === 'change-me-in-dotenv') {
-  console.warn('[config] JWT_SECRET is not set. Set a long random value in .env before deploying.');
+// Production = NODE_ENV=production or running on Render (which sets RENDER=true).
+config.IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.RENDER;
+
+// Demo accounts (admin@demo.com / Admin@123 …) have published passwords. They are on for local
+// development and OFF in production unless DEMO_ACCOUNTS=true is set explicitly.
+config.DEMO_ACCOUNTS = process.env.DEMO_ACCOUNTS ? process.env.DEMO_ACCOUNTS === 'true' : !config.IS_PROD;
+
+// The first real administrator. Created on start-up if no user has this email yet.
+config.ADMIN_EMAIL = String(process.env.ADMIN_EMAIL || '')
+  .trim()
+  .toLowerCase();
+config.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
+config.ADMIN_NAME = process.env.ADMIN_NAME || 'Administrator';
+
+// Requests per IP: sign-in style endpoints per 15 minutes, all API calls per minute.
+config.AUTH_RATE_LIMIT = Number(process.env.AUTH_RATE_LIMIT) || 30;
+config.API_RATE_LIMIT = Number(process.env.API_RATE_LIMIT) || 600;
+
+// Number of reverse proxies in front of the app (Render: 1). Needed so rate limits see the real client IP.
+// Defaults to 1 in production and 0 (trust nothing) locally.
+config.TRUST_PROXY =
+  process.env.TRUST_PROXY !== undefined ? Number(process.env.TRUST_PROXY) || 0 : config.IS_PROD ? 1 : 0;
+
+const KNOWN_PLACEHOLDERS = ['change-me-in-dotenv', 'replace-with-a-long-random-string', 'please-change-this-secret'];
+const weakSecret = KNOWN_PLACEHOLDERS.includes(config.JWT_SECRET) || config.JWT_SECRET.length < 32;
+if (weakSecret && config.IS_PROD) {
+  // A guessable secret lets anyone forge admin tokens, so refuse to start.
+  throw new Error('JWT_SECRET must be set to a random value of at least 32 characters in production.');
 }
+if (weakSecret) console.warn('[config] JWT_SECRET is weak or unset. Set a long random value in .env before deploying.');
 
 module.exports = config;

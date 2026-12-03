@@ -14,8 +14,13 @@ services:
         value: erp_copilot
       - key: JWT_SECRET
         generateValue: true
-      - key: DEMO_SSO
-        value: "true"
+      - key: NODE_ENV
+        value: production
+      # The first administrator, created on start-up. Demo accounts are off in production.
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
       - key: NODE_VERSION
         value: "20"
       # Google OAuth. The redirect URI in Google Cloud must be

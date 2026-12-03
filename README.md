@@ -36,7 +36,6 @@ erp-copilot/
 │  └─ js/app.js           The whole web app (section at the end talks to the API)
 ├─ scripts/seed.js        npm run seed / seed:reset
 ├─ data/erp_copilot_mysql.sql   Sample ERP data (also loads into MySQL 8)
-├─ tests/                 End-to-end test with an in-memory database
 ├─ docs/ERP_Copilot_Test_Cases.xlsx
 ├─ Dockerfile, docker-compose.yml, render.yaml
 └─ .vscode/               Launch configs, tasks, recommended extensions
@@ -96,6 +95,12 @@ In VS Code you can also press **F5** and pick **Start server**, or run tasks fro
 | User | Email | consultant@demo.com / Test@123 |
 | Suspended | Email | suspended@demo.com / Test@123 |
 
+These passwords are public, so demo accounts exist only when `DEMO_ACCOUNTS=true`, which is the
+default locally and off in production (`NODE_ENV=production` or on Render). When they are off,
+a demo account that still has its published password is suspended on start-up. Create the
+real administrator with `ADMIN_EMAIL` and `ADMIN_PASSWORD` (at least 10 characters with a
+letter and a number).
+
 ### Configure Google and Apple sign-in
 
 Google and Apple use their real OAuth account-selection pages. The app does not read accounts
@@ -121,7 +126,8 @@ social buttons show a configuration error; email/password sign-in and account cr
 
 1. Push this folder to a GitHub repository (`.env` is ignored, so secrets stay local).
 2. On [render.com](https://render.com): **New › Blueprint**, choose the repo. Render reads
-   `render.yaml`. Paste your Atlas connection string for `MONGODB_URI`.
+   `render.yaml`. Paste your Atlas connection string for `MONGODB_URI`, and set
+   `ADMIN_EMAIL` / `ADMIN_PASSWORD` for the first administrator.
 3. Wait for the deploy. Your app is live at `https://<name>.onrender.com`.
    Free instances sleep when idle; the first request after a pause takes ~30 seconds.
 
@@ -146,7 +152,7 @@ with `docker compose up -d`.
 | POST | /api/data/changes | admin | Apply deletes/upserts confirmed in Chat |
 | GET/POST | /api/users | admin | List / create users |
 | PATCH/DELETE | /api/users/:id | admin | Edit role, name, status / delete |
-| POST | /api/users/:id/reset-password | admin | Set temporary password |
+| POST | /api/users/:id/reset-password | admin | Set a random one-time temporary password and sign the user out |
 | GET | /api/admin/audit | admin | Audit log |
 | GET/PUT | /api/admin/policy | admin | User permissions |
 | POST | /api/admin/restore-db | admin | Restore the sample ERP data |
@@ -158,14 +164,19 @@ declares `ON DELETE CASCADE`. ERP collection primary keys have unique MongoDB in
 
 ## Tests
 
-`npm test` starts the server on an in-memory database and checks the API, sign-in, roles,
-ERP record creation landing in MongoDB, admin changes, and user restrictions. Manual cases are
-in `docs/ERP_Copilot_Test_Cases.xlsx`.
+Automated tests live in a separate project. Manual test cases are in
+`docs/ERP_Copilot_Test_Cases.xlsx`.
 
 ## Before real production use
 
 - Set a strong `JWT_SECRET` and configure the provider credentials and public callback URLs.
-- `/api/auth/check-email` reveals whether an account exists; remove it if that matters.
+- Security built in: strict Content-Security-Policy and other Helmet headers, HSTS on HTTPS,
+  per-IP rate limits on sign-in endpoints (`AUTH_RATE_LIMIT`) and the whole API
+  (`API_RATE_LIMIT`), bcrypt (cost 12) with common-password checks, server-side session
+  revocation on logout, password reset, role change and suspension, and `no-store` on API
+  responses. Behind a proxy other than Render, set `TRUST_PROXY` to the number of proxy hops.
+- `/api/auth/check-email` reveals whether an account exists (but not its name); remove it if that matters.
+- The sign-in token is kept in browser storage, so the CSP is what protects it from injected scripts.
 - Agents, documents, chats, prompts and schedules are still stored in each browser
   (localStorage). Users, permissions, the audit log and the ERP database are on the server.
 - Nova Live AI answers come from a free open-source LLM through `/api/ai`, using any
