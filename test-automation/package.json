@@ -1,0 +1,29 @@
+{
+  "name": "erp-test-automation",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "playwright test",
+    "test:chromium": "playwright test --project=chromium",
+    "test:safari": "playwright test --project=safari",
+    "test:headed": "playwright test --headed",
+    "test:ui": "playwright test --ui",
+    "report": "playwright show-report",
+    "test:admin": "playwright test tests/login/admin-user",
+    "report:admin": "playwright show-report test-results/login/admin/report",
+    "test:chrome": "playwright test --project=chrome",
+    "test:edge": "playwright test --project=edge",
+    "test:firefox": "playwright test --project=firefox",
+    "test:user": "playwright test tests/login/normal-user",
+    "report:user": "playwright show-report test-results/login/normal-user/report"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^26.6.11",
+    "dotenv": "^18.0.10"
+  }
+}

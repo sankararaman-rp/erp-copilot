@@ -1,0 +1,105 @@
+import { defineConfig, devices } from '@playwright/test';
+
+import dotenv from 'dotenv';
+import fs from 'fs';
+import path from 'path';
+
+/**
+ * Single dev environment: URL and the two users (admin, normal user) come from .env
+ * (copy .env.example to .env and fill it in).
+ */
+const envFile = path.resolve(__dirname, '.env');
+
+if (!fs.existsSync(envFile)) {
+  throw new Error(`.env not found at ${envFile} - copy .env.example to .env and fill it in`);
+}
+dotenv.config({ path: envFile, quiet: true });
+
+if (!process.env.BASE_URL) {
+  throw new Error('BASE_URL is missing in .env');
+}
+
+/**
+ * Where results go. When the command targets one of these test folders, that run's
+ * results (screenshots, HTML report, Playwright artifacts) go to the mapped folder;
+ * any other run keeps the defaults (test-results/ and playwright-report/).
+ *   npx playwright test tests/login/admin-user  ->  test-results/login/admin/
+ * Decided once in the main process and passed to the workers through RESULTS_DIR.
+ */
+const RESULT_FOLDERS: Record<string, string> = {
+  'login/admin-user': 'test-results/login/admin',
+  'login/normal-user': 'test-results/login/normal-user',
+};
+if (process.env.RESULTS_DIR === undefined) {
+  const cliArgs = process.argv.slice(2).map((arg) => arg.replace(/\\/g, '/'));
+  const target = Object.keys(RESULT_FOLDERS).find((folder) => cliArgs.some((arg) => arg.includes(folder)));
+  process.env.RESULTS_DIR = target ? RESULT_FOLDERS[target] : '';
+}
+const resultsDir = process.env.RESULTS_DIR;
+
+/**
+ * See https://playwright.dev/docs/test-configuration.
+ */
+export default defineConfig({
+  testDir: './tests',
+
+  /* Playwright's own per-test files (traces, failure screenshots, ...). */
+  outputDir: resultsDir ? `${resultsDir}/artifacts` : 'test-results',
+
+  /* One test at a time, in file order. The site:
+     - rate-limits sign-in requests ("Too many requests"),
+     - locks sign-in for 30s after 3 wrong passwords,
+     - ends ALL sessions of a user when that user logs out.
+     Running tests one by one avoids all three. */
+  fullyParallel: false,
+  workers: 1,
+
+  /* Fail the build on CI if you accidentally left test.only in the source code. */
+  forbidOnly: !!process.env.CI,
+  /* Retry on CI only */
+  retries: process.env.CI ? 1 : 0,
+
+  /* Per-test time limit: Render (free tier) may need to wake up, and the app shows
+     "Loading the company database..." after every sign-in. */
+  timeout: 120_000,
+
+  /* Reporter to use. See https://playwright.dev/docs/test-reporters */
+  reporter: [['html', { outputFolder: resultsDir ? `${resultsDir}/report` : 'playwright-report' }]],
+
+  /* Shared settings for all the projects below. See https://playwright.dev/docs/api/class-testoptions. */
+  use: {
+    /* Base URL to use in actions like `await page.goto('/')`. */
+    baseURL: process.env.BASE_URL,
+
+    /* Collect trace when retrying the failed test. See https://playwright.dev/docs/trace-viewer */
+    trace: 'on-first-retry',
+
+    /* Full-page screenshot at the end of every test (pass or fail), shown in the HTML report. */
+    screenshot: { mode: 'on', fullPage: true },
+  },
+
+  /* Browsers. Pick one with --project=<name>; without --project every browser runs.
+     chrome / edge use the Google Chrome / Microsoft Edge installed on this machine. */
+  projects: [
+    {
+      name: 'chromium',
+      use: { ...devices['Desktop Chrome'] },
+    },
+    {
+      name: 'chrome',
+      use: { ...devices['Desktop Chrome'], channel: 'chrome' },
+    },
+    {
+      name: 'edge',
+      use: { ...devices['Desktop Edge'], channel: 'msedge' },
+    },
+    {
+      name: 'firefox',
+      use: { ...devices['Desktop Firefox'] },
+    },
+    {
+      name: 'safari',
+      use: { ...devices['Desktop Safari'] },
+    },
+  ],
+});
