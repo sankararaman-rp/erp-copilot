@@ -2,6 +2,7 @@
 //   GET  /snapshot  every signed-in user (read)
 //   POST /records   admins only: create a validated ERP record
 //   POST /changes   admins only: deletes/updates confirmed in Chat
+const crypto = require('crypto');
 const router = require('express').Router();
 const { getDb } = require('../db');
 const { PK } = require('../erp');
@@ -77,23 +78,45 @@ function cascadeDeleteOrder(rootTable, metadata) {
   return order;
 }
 
+// The snapshot is cached in memory with an ETag, so an unchanged reload gets a quick 304.
+// ERP data is only written through this router (and by the seed at startup, before any request).
+let snapCache = null; // { etag, body }
+const clearSnapshotCache = () => {
+  snapCache = null;
+};
+
+// Any change to ERP data clears the cache.
+router.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') clearSnapshotCache();
+  next();
+});
+
 router.get(
   '/snapshot',
   requireAuth,
   ah(async (req, res) => {
-    const db = getDb();
-    const names = Object.keys(PK);
-    // Read the collections in parallel: one round trip to MongoDB instead of eleven in a row.
-    const rows = await Promise.all(
-      names.map((t) =>
-        db
-          .collection(t)
-          .find({}, { projection: { _id: 0 } })
-          .toArray(),
-      ),
-    );
-    const tables = Object.fromEntries(names.map((t, i) => [t, rows[i]]));
-    res.json({ schema: getSchema(), tables });
+    if (!snapCache) {
+      const db = getDb();
+      const names = Object.keys(PK);
+      // Read the collections in parallel: one round trip to MongoDB instead of eleven in a row.
+      const rows = await Promise.all(
+        names.map((t) =>
+          db
+            .collection(t)
+            .find({}, { projection: { _id: 0 } })
+            .toArray(),
+        ),
+      );
+      const body = JSON.stringify({
+        schema: getSchema(),
+        tables: Object.fromEntries(names.map((t, i) => [t, rows[i]])),
+      });
+      snapCache = { body, etag: '"' + crypto.createHash('sha1').update(body).digest('base64') + '"' };
+    }
+    // Overrides the API-wide no-store: the browser may keep it, but must revalidate every time.
+    res.set({ ETag: snapCache.etag, 'Cache-Control': 'private, no-cache' });
+    if (req.headers['if-none-match'] === snapCache.etag) return res.status(304).end();
+    res.type('application/json').send(snapCache.body);
   }),
 );
 
@@ -346,3 +369,4 @@ router.post(
 );
 
 module.exports = router;
+module.exports.clearSnapshotCache = clearSnapshotCache;

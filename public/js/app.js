@@ -205,7 +205,13 @@
       esc(s)
         .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
         .replace(/`([^`]+)`/g, '<code>$1</code>')
-        .replace(/\[([^\]\n]+?\.(?:csv|md|txt|json))\]/g, '<span class="cite-inline">$1</span>');
+        .replace(/\[([^\]\n]+?\.(?:csv|md|txt|json))\]/g, '<span class="cite-inline">$1</span>')
+        // *italic*, outside code spans. "SELECT * FROM" and "a*b" are left alone.
+        .split(/(<code>[\s\S]*?<\/code>)/)
+        .map((part, i) =>
+          i % 2 ? part : part.replace(/(^|[^*\w])\*(?![\s*])([^*\n]*?[^\s*])\*(?![*\w])/g, '$1<em>$2</em>'),
+        )
+        .join('');
     const lines = String(src || '').split('\n');
     let out = '',
       list = false,
@@ -7497,6 +7503,17 @@ Email,Email,Lowercase and validate format`,
   const usdText = (n) => (n < 0 ? '-$' : '$') + Math.round(Math.abs(n || 0)).toLocaleString('en-US');
   // Overdue invoices (receivables) or bills (payables), in priority order. Priority: High = $50,000 or
   // more (USD equivalent) or over 90 days overdue; Medium = $15,000 or more or over 30 days; else Low.
+  // Overdue = unpaid (not Paid / Void / Cancelled / Draft) and due before today in the business time zone.
+  const businessToday = () =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  const overdueSql = (a) =>
+    `LOWER(COALESCE(${a}status, '')) NOT IN ('paid','void','voided','cancelled','canceled','draft')` +
+    ` AND COALESCE(${a}due_date, '') <> '' AND ${a}due_date < ?`;
   function overdueWorklist(docType, companyId) {
     const inv = docType === 'Invoice';
     const base =
@@ -7506,13 +7523,15 @@ Email,Email,Lowercase and validate format`,
       (inv ? 'customer_id' : 'vendor_id') +
       ', p.name AS ' +
       (inv ? 'customer' : 'vendor') +
-      ", d.due_date, MAX(0, CAST(julianday('now') - julianday(d.due_date) AS INTEGER)) AS days_overdue, d.total, c.currency, ROUND(d.total * COALESCE(x.usd_rate, 1), 2) AS usd_equivalent FROM documents d JOIN companies c ON c.company_id = d.company_id LEFT JOIN partners p ON p.partner_id = d.partner_id LEFT JOIN fx_rates x ON x.currency = c.currency WHERE d.doc_type = ? AND LOWER(COALESCE(d.status, '')) = 'overdue'" +
+      ', d.due_date, MAX(0, CAST(julianday(?) - julianday(d.due_date) AS INTEGER)) AS days_overdue, d.total, c.currency, ROUND(d.total * COALESCE(x.usd_rate, 1), 2) AS usd_equivalent FROM documents d JOIN companies c ON c.company_id = d.company_id LEFT JOIN partners p ON p.partner_id = d.partner_id LEFT JOIN fx_rates x ON x.currency = c.currency WHERE d.doc_type = ? AND ' +
+      overdueSql('d.') +
       (companyId ? ' AND d.company_id = ?' : '');
     const sql =
       "SELECT CASE WHEN usd_equivalent >= 50000 OR days_overdue > 90 THEN 'High' WHEN usd_equivalent >= 15000 OR days_overdue > 30 THEN 'Medium' ELSE 'Low' END AS priority, * FROM (" +
       base +
       ") ORDER BY CASE priority WHEN 'High' THEN 1 WHEN 'Medium' THEN 2 ELSE 3 END, usd_equivalent DESC, days_overdue DESC";
-    const params = companyId ? [docType, companyId] : [docType];
+    const today = businessToday();
+    const params = companyId ? [today, docType, today, companyId] : [today, docType, today];
     const r = dbq(sql, params);
     const col = (name) => r.cols.indexOf(name);
     const usdI = col('usd_equivalent');
@@ -7739,7 +7758,7 @@ Email,Email,Lowercase and validate format`,
       if (/\b(executive|operations?|daily|ops)\s+briefing\b|^\s*(generate|create|give me)\b.*\bbriefing\b/.test(low))
         return briefingAnswer();
       const ranked = /\b(analy[sz]e|rank|priorit|collect|worklist|follow[- ]?up)/.test(low);
-      if (/\boverdue\b/.test(low) && ranked) {
+      if (/\boverdue\b|\bpast (their |its |the )?due date\b/.test(low) && ranked) {
         if (/\b(invoices?|receivables?)\b/.test(low)) return worklistAnswer('Invoice', low);
         if (/\b(bills?|payables?)\b/.test(low)) return worklistAnswer('Bill', low);
       }
@@ -7789,7 +7808,11 @@ Email,Email,Lowercase and validate format`,
         ui.model = 'local';
       }
       msg.model = 'local';
-      streamLocal(chat, msg, '_Nova Live couldn’t be reached, so this answer comes from Nova Local._\n\n' + res.text);
+      streamLocal(
+        chat,
+        msg,
+        '*' + liveErrorCopy(err && err.code) + ' This answer comes from Nova Local.*\n\n' + res.text,
+      );
     }
   }
   function dbAnswer(text) {
@@ -9660,11 +9683,12 @@ Email,Email,Lowercase and validate format`,
       body = '';
     if (tab === 'dashboard') {
       title = 'Dashboard';
+      const today = businessToday();
       const overdueInvoices = DB
-        ? dbq1("SELECT COUNT(*) FROM documents WHERE doc_type = 'Invoice' AND LOWER(COALESCE(status, '')) = 'overdue'")
+        ? dbq1("SELECT COUNT(*) FROM documents WHERE doc_type = 'Invoice' AND " + overdueSql(''), [today])
         : 0;
       const overdueBills = DB
-        ? dbq1("SELECT COUNT(*) FROM documents WHERE doc_type = 'Bill' AND LOWER(COALESCE(status, '')) = 'overdue'")
+        ? dbq1("SELECT COUNT(*) FROM documents WHERE doc_type = 'Bill' AND " + overdueSql(''), [today])
         : 0;
       const lossMakingCompanies = DB
         ? dbq1('SELECT COUNT(DISTINCT company_id) FROM financial_statements WHERE net_income < 0')
@@ -9696,7 +9720,7 @@ Email,Email,Lowercase and validate format`,
           count: overdueInvoices,
           description: 'Overdue invoices to prioritize',
           prompt:
-            'Analyze invoices with status Overdue. Rank them by total within each company and currency. Show invoice and customer IDs, due dates, and a suggested collection priority.',
+            'Analyze invoices that are unpaid and past their due date. Rank them by total within each company and currency. Show invoice and customer IDs, due dates, and a suggested collection priority.',
         },
         {
           key: 'payables',
@@ -9704,7 +9728,7 @@ Email,Email,Lowercase and validate format`,
           count: overdueBills,
           description: 'Overdue bills to review',
           prompt:
-            'Analyze bills with status Overdue. Rank them by total within each company and currency. Show bill and vendor IDs and suggest a payment priority.',
+            'Analyze bills that are unpaid and past their due date. Rank them by total within each company and currency. Show bill and vendor IDs and suggest a payment priority.',
         },
         {
           key: 'profitability',
@@ -10733,7 +10757,7 @@ Email,Email,Lowercase and validate format`,
         data = await res.json();
       } catch (e) {}
       if (res.status === 401) sessionExpired();
-      throw aiError((data && data.error) || 'http_' + res.status);
+      throw aiError((data && data.error) || (res.status === 429 ? 'rate_limited' : 'http_' + res.status));
     }
     return res;
   }
