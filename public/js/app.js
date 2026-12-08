@@ -7493,6 +7493,305 @@ Email,Email,Lowercase and validate format`,
     }
     return null;
   }
+  /* ---------- Operations briefing and overdue worklists (dashboard "AI Command Center") ---------- */
+  const usdText = (n) => (n < 0 ? '-$' : '$') + Math.round(Math.abs(n || 0)).toLocaleString('en-US');
+  // Overdue invoices (receivables) or bills (payables), in priority order. Priority: High = $50,000 or
+  // more (USD equivalent) or over 90 days overdue; Medium = $15,000 or more or over 30 days; else Low.
+  function overdueWorklist(docType, companyId) {
+    const inv = docType === 'Invoice';
+    const base =
+      'SELECT d.document_id AS ' +
+      (inv ? 'invoice_id' : 'bill_id') +
+      ', c.name AS company, d.partner_id AS ' +
+      (inv ? 'customer_id' : 'vendor_id') +
+      ', p.name AS ' +
+      (inv ? 'customer' : 'vendor') +
+      ", d.due_date, MAX(0, CAST(julianday('now') - julianday(d.due_date) AS INTEGER)) AS days_overdue, d.total, c.currency, ROUND(d.total * COALESCE(x.usd_rate, 1), 2) AS usd_equivalent FROM documents d JOIN companies c ON c.company_id = d.company_id LEFT JOIN partners p ON p.partner_id = d.partner_id LEFT JOIN fx_rates x ON x.currency = c.currency WHERE d.doc_type = ? AND LOWER(COALESCE(d.status, '')) = 'overdue'" +
+      (companyId ? ' AND d.company_id = ?' : '');
+    const sql =
+      "SELECT CASE WHEN usd_equivalent >= 50000 OR days_overdue > 90 THEN 'High' WHEN usd_equivalent >= 15000 OR days_overdue > 30 THEN 'Medium' ELSE 'Low' END AS priority, * FROM (" +
+      base +
+      ") ORDER BY CASE priority WHEN 'High' THEN 1 WHEN 'Medium' THEN 2 ELSE 3 END, usd_equivalent DESC, days_overdue DESC";
+    const params = companyId ? [docType, companyId] : [docType];
+    const r = dbq(sql, params);
+    const col = (name) => r.cols.indexOf(name);
+    const usdI = col('usd_equivalent');
+    const byCompany = {};
+    r.rows.forEach((row) => (byCompany[row[col('company')]] = (byCompany[row[col('company')]] || 0) + row[usdI]));
+    const top = Object.entries(byCompany).sort((a, b) => b[1] - a[1])[0] || null;
+    const count = (p) => r.rows.filter((row) => row[0] === p).length;
+    return {
+      r,
+      sql: fillSql(sql, params),
+      total: r.rows.reduce((s, row) => s + (row[usdI] || 0), 0),
+      companies: Object.keys(byCompany).length,
+      topCompany: top,
+      high: count('High'),
+      medium: count('Medium'),
+      low: count('Low'),
+      col,
+    };
+  }
+  function worklistAnswer(docType, low) {
+    const inv = docType === 'Invoice';
+    const co = findCompany(low);
+    const w = overdueWorklist(docType, co && co[0]);
+    const noun = inv ? 'invoice' : 'bill';
+    const where = co ? ' for **' + co[1] + '**' : '';
+    if (!w.r.rows.length)
+      return {
+        kind: 'db',
+        insight: inv ? 'receivables' : 'payables',
+        text:
+          '**No issues found.** There are no overdue ' +
+          noun +
+          's' +
+          where +
+          ', so nothing needs ' +
+          (inv ? 'collection' : 'payment') +
+          ' follow-up right now.',
+        sql: w.sql,
+      };
+    const first = w.r.rows[0];
+    const summary =
+      '**' +
+      plural(w.r.rows.length, 'overdue ' + noun) +
+      '**' +
+      where +
+      ' worth about **' +
+      usdText(w.total) +
+      '** (USD equivalent)' +
+      (co ? '' : ' across ' + plural(w.companies, 'company', 'companies')) +
+      ', listed in ' +
+      (inv ? 'collection' : 'payment') +
+      ' priority order: **' +
+      w.high +
+      ' High**, ' +
+      w.medium +
+      ' Medium, ' +
+      w.low +
+      ' Low.';
+    const start =
+      (inv ? 'Start collections with **' : 'Pay or agree a date for **') +
+      first[1] +
+      '** (' +
+      first[4] +
+      ', ' +
+      first[2] +
+      '): ' +
+      usdText(first[w.col('usd_equivalent')]) +
+      ', ' +
+      plural(first[w.col('days_overdue')], 'day') +
+      ' overdue.';
+    const table = mdTable(
+      w.r.cols,
+      w.r.rows.map((row) => row.map((v, i) => (i === w.col('usd_equivalent') ? usdText(v) : v))),
+      25,
+    );
+    const rule =
+      '**Priority:** High = $50,000 or more (USD equivalent) or over 90 days overdue; Medium = $15,000 or more or over 30 days; Low = the rest.';
+    return {
+      kind: 'db',
+      insight: inv ? 'receivables' : 'payables',
+      text: summary + '\n' + start + '\n' + table + '\n' + rule,
+      facts: summary + '\n' + start + '\n' + rule,
+      appendix: table + '\n' + rule,
+      sql: w.sql,
+      table: resultTable(w.r),
+    };
+  }
+  function briefingAnswer() {
+    const asOf = new Date().toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' });
+    const rec = overdueWorklist('Invoice');
+    const pay = overdueWorklist('Bill');
+    const loss = dbq(
+      'SELECT f.company_id, c.name AS company, f.fiscal_year, f.currency, f.net_income, ROUND(f.net_income * COALESCE(x.usd_rate, 1), 2) AS usd_equivalent FROM financial_statements f JOIN companies c ON c.company_id = f.company_id LEFT JOIN fx_rates x ON x.currency = f.currency WHERE f.net_income < 0 ORDER BY usd_equivalent',
+    );
+    const lossCompanies = new Set(loss.rows.map((r) => r[0])).size;
+    const nRec = rec.r.rows.length,
+      nPay = pay.r.rows.length;
+    const counts = { receivables: nRec, payables: nPay, lossMaking: lossCompanies };
+    const head = '**Operations briefing** · ERP data as of ' + asOf;
+    if (!nRec && !nPay && !lossCompanies)
+      return {
+        kind: 'db',
+        insight: 'briefing',
+        counts,
+        text:
+          head +
+          '\n\n**No issues found.** There are no overdue invoices, no overdue bills and no companies reporting a net loss. No action is needed right now.',
+      };
+    const top5 = (w, idName, partyName) =>
+      mdTable(
+        ['priority', idName, 'company', partyName, 'days overdue', 'usd equivalent'],
+        w.r.rows
+          .slice(0, 5)
+          .map((row) => [
+            row[0],
+            row[1],
+            row[2],
+            row[4],
+            row[w.col('days_overdue')],
+            usdText(row[w.col('usd_equivalent')]),
+          ]),
+        5,
+      );
+    const section = (title, w, noun, idName, partyName) =>
+      '**' +
+      title +
+      '**\n' +
+      (w.r.rows.length
+        ? plural(w.r.rows.length, 'overdue ' + noun) +
+          ' worth about **' +
+          usdText(w.total) +
+          '** (USD equivalent) across ' +
+          plural(w.companies, 'company', 'companies') +
+          ' · ' +
+          w.high +
+          ' High priority. Most exposed: **' +
+          w.topCompany[0] +
+          '** (' +
+          usdText(w.topCompany[1]) +
+          ').\n' +
+          top5(w, idName, partyName)
+        : 'None. No ' + noun + 's are overdue.');
+    const lossText =
+      '**Companies with a net loss**\n' +
+      (lossCompanies
+        ? plural(lossCompanies, 'company', 'companies') +
+          ' reported a negative net income:\n' +
+          mdTable(
+            ['company id', 'company', 'fiscal year', 'currency', 'net income', 'usd equivalent'],
+            loss.rows.map((r) => [r[0], r[1], r[2], r[3], r[4], usdText(r[5])]),
+            10,
+          )
+        : 'None. Every company reports a positive net income.');
+    const actions = [];
+    if (nRec) {
+      const f = rec.r.rows[0];
+      actions.push(
+        'Collect overdue receivables first at **' +
+          rec.topCompany[0] +
+          '**: chase **' +
+          f[1] +
+          '** (' +
+          f[4] +
+          ', ' +
+          usdText(f[rec.col('usd_equivalent')]) +
+          ', ' +
+          plural(f[rec.col('days_overdue')], 'day') +
+          ' overdue) and the other ' +
+          plural(rec.high, 'High-priority invoice') +
+          '.',
+      );
+    }
+    if (nPay) {
+      const f = pay.r.rows[0];
+      actions.push(
+        'Clear the ' +
+          plural(pay.high, 'High-priority overdue bill') +
+          ', starting with **' +
+          f[1] +
+          '** to ' +
+          f[4] +
+          ' (' +
+          usdText(f[pay.col('usd_equivalent')]) +
+          '), to avoid late fees and supplier holds.',
+      );
+    }
+    if (lossCompanies) {
+      const worst = loss.rows[0];
+      actions.push(
+        'Review **' +
+          worst[1] +
+          '** (FY' +
+          worst[2] +
+          ' net loss of about ' +
+          usdText(worst[5]) +
+          '): compare costs and margins with the previous year and agree a recovery plan.',
+      );
+    }
+    if (actions.length < 3 && nRec > 1)
+      actions.push('Send reminders for the remaining ' + plural(nRec - 1, 'overdue invoice') + ' in priority order.');
+    if (actions.length < 3 && nPay > 1)
+      actions.push('Schedule the remaining ' + plural(nPay - 1, 'overdue bill') + ' in the next payment run.');
+    const text = [
+      head,
+      section('Overdue receivables', rec, 'invoice', 'invoice id', 'customer'),
+      section('Overdue payables', pay, 'bill', 'bill id', 'vendor'),
+      lossText,
+      '**Top priority actions**\n' +
+        actions
+          .slice(0, 3)
+          .map((a, i) => i + 1 + '. ' + a)
+          .join('\n'),
+    ].join('\n\n');
+    return { kind: 'db', insight: 'briefing', counts, text };
+  }
+  // Recognises the dashboard prompts (and similar questions) that need a briefing or a worklist.
+  function insightAnswer(text) {
+    if (!DB) return null;
+    const low = String(text || '')
+      .trim()
+      .toLowerCase();
+    if (low.startsWith('/')) return null;
+    try {
+      if (/\b(executive|operations?|daily|ops)\s+briefing\b|^\s*(generate|create|give me)\b.*\bbriefing\b/.test(low))
+        return briefingAnswer();
+      const ranked = /\b(analy[sz]e|rank|priorit|collect|worklist|follow[- ]?up)/.test(low);
+      if (/\boverdue\b/.test(low) && ranked) {
+        if (/\b(invoices?|receivables?)\b/.test(low)) return worklistAnswer('Invoice', low);
+        if (/\b(bills?|payables?)\b/.test(low)) return worklistAnswer('Bill', low);
+      }
+    } catch (e) {
+      return { kind: 'db-error', text: 'Database error: ' + e.message };
+    }
+    return null;
+  }
+  // With Nova Live on, the AI writes the briefing or worklist summary from the figures computed above.
+  async function liveInsight(chat, msg, q, res) {
+    applyRes(msg, res);
+    patchMsg(chat, msg);
+    const ctl = new AbortController();
+    if (ui.gen) ui.gen.ctl = ctl;
+    const isBrief = res.insight === 'briefing';
+    const prompt = [
+      'You are an ERP finance analyst. Answer the request using ONLY the facts below, which were computed from the live ERP database a moment ago.',
+      'Keep every ID, name, amount, count, priority and date exactly as given. Do not invent figures. If a section says None or No issues found, say there is nothing to report for it.',
+      isBrief
+        ? 'Write an executive briefing: one short paragraph per area (receivables, payables, loss-making companies), keep the tables, then the three highest-priority actions as a numbered list. Under 350 words.'
+        : 'Write 2 to 4 sentences summarising the worklist and what to do first. Do not repeat the table; it is shown under your answer.',
+      'Plain text with **bold** labels, "- " bullets and simple markdown tables. No headings.',
+      'Request: ' + q,
+      'Facts:\n' + (res.facts || res.text),
+    ].join('\n\n');
+    try {
+      const r = await caps.sample(prompt, {
+        signal: ctl.signal,
+        modelTier: liveTier(),
+        cache: false,
+        onText: ({ text }) => {
+          if (msg.status === 'stopped') return;
+          msg.status = 'streaming';
+          msg.text = text;
+          patchMsg(chat, msg);
+        },
+      });
+      if (msg.status === 'stopped' || !ui.gen || ui.gen.msgId !== msg.id) return;
+      state.usage.liveCalls++;
+      const body = String((r && r.text) || '').trim();
+      msg.text = body ? body + (res.appendix ? '\n\n' + res.appendix : '') : res.text;
+      finishGen(chat, msg);
+    } catch (err) {
+      if (msg.status === 'stopped' || !ui.gen || ui.gen.msgId !== msg.id) return;
+      if (err && err.code === 'not_granted') {
+        caps.sample = null;
+        ui.model = 'local';
+      }
+      msg.model = 'local';
+      streamLocal(chat, msg, '_Nova Live couldn’t be reached, so this answer comes from Nova Local._\n\n' + res.text);
+    }
+  }
   function dbAnswer(text) {
     if (!DB)
       return { kind: 'db-error', text: 'The company database couldn’t be loaded' + (dbError ? ': ' + dbError : '.') };
@@ -7598,9 +7897,17 @@ Email,Email,Lowercase and validate format`,
     const kbCmd = /^\/(summarize|map|health|checklist|docs|help|clear)\b/i.test(text);
     const wantsWeb = needsWeb(text);
     const webReady = wantsWeb && ui.model === 'live' && liveAllowed() && aiWeb;
+    const liveOn = ui.model === 'live' && liveAllowed() && !text.startsWith('/');
+    // Commands, raw SQL and data changes always run locally (changes need the admin confirmation card).
+    const localFirst =
+      /^(\/|(select|with)\s|(drop|truncate|alter|create|delete|remove|erase|purge|mark|update|change|set)\b)/i.test(
+        text.trim(),
+      );
     let res = null;
-    if (chatMode && !kbCmd) res = wantsWeb ? (webReady ? null : webHint()) : dbAnswer(text);
-    else if (
+    if (chatMode && !kbCmd) {
+      if (wantsWeb) res = webReady ? null : webHint();
+      else res = insightAnswer(text) || (liveOn && DB && !localFirst ? null : dbAnswer(text));
+    } else if (
       !chatMode &&
       (/^\/(sql|tables|schema)\b/i.test(text) ||
         /^(delete|remove|drop|truncate|update|mark)\b/i.test(text.trim()) ||
@@ -7613,7 +7920,21 @@ Email,Email,Lowercase and validate format`,
           ((getAgent(chat.agentId) || {}).name || 'this agent') +
           '’s documents.',
       };
-    const live = ui.model === 'live' && liveAllowed() && !text.startsWith('/') && !res;
+    // Nova Live answers everything it can; a computed briefing or worklist is written up by it too.
+    const live = liveOn && (!res || !!res.insight);
+    if (res && res.insight === 'briefing') {
+      const c = res.counts;
+      audit(
+        'briefing_generated',
+        'Operations briefing: ' +
+          plural(c.receivables, 'overdue invoice') +
+          ', ' +
+          plural(c.payables, 'overdue bill') +
+          ', ' +
+          plural(c.lossMaking, 'loss-making company', 'loss-making companies') +
+          (live ? ' (Nova Live)' : ' (Nova Local)'),
+      );
+    }
     const msg = {
       id: uid('m'),
       role: 'assistant',
@@ -7628,7 +7949,16 @@ Email,Email,Lowercase and validate format`,
     chat.updatedAt = now();
     state.usage.questions++;
     ui.gen = { chatId: chat.id, msgId: msg.id, timer: null, ctl: null };
-    if (res) {
+    if (res && live)
+      setSteps(
+        msg,
+        [
+          'Checking the company database',
+          res.insight === 'briefing' ? 'Writing the briefing with Nova Live' : 'Summarising with Nova Live',
+        ],
+        1,
+      );
+    else if (res) {
       const labels = stepsForResult(res);
       setSteps(msg, labels, labels.length - 1);
     } else if (live && chatMode)
@@ -7640,6 +7970,10 @@ Email,Email,Lowercase and validate format`,
     else if (live) setSteps(msg, ['Searching the knowledge base', 'Thinking with Nova Live'], 1);
     save();
     render();
+    if (res && live) {
+      liveInsight(chat, msg, text, res);
+      return;
+    }
     if (res) {
       applyRes(msg, res);
       ui.gen.timer = setTimeout(() => streamLocal(chat, msg, res.text), 450);
@@ -9336,6 +9670,23 @@ Email,Email,Lowercase and validate format`,
         ? dbq1('SELECT COUNT(DISTINCT company_id) FROM financial_statements WHERE net_income < 0')
         : 0;
       const aiSignalCount = overdueInvoices + overdueBills + lossMakingCompanies;
+      // When data didn't load, say so and show "—" rather than a misleading 0.
+      const loadErr = typeof adminLoad === 'object' ? adminLoad : { users: '', audit: '' };
+      const NA = '<span title="Not loaded">—</span>';
+      const dbNum = (n) => (DB ? Number(n || 0).toLocaleString('en-US') : NA);
+      const userNum = (n) => (loadErr.users ? NA : n);
+      const problems = [
+        !DB ? 'ERP data: ' + (dbError || 'not loaded') : '',
+        loadErr.users ? 'Users: ' + loadErr.users : '',
+        loadErr.audit ? 'Recent activity: ' + loadErr.audit : '',
+      ].filter(Boolean);
+      const loadBanner = problems.length
+        ? '<div class="banner dash-load-error" role="alert" data-testid="adm-dashboard-error"><span><b>Some dashboard data couldn’t be loaded.</b> ' +
+          esc(problems.join(' · ')) +
+          '</span><button class="btn sm" data-action="adm-retry-load" data-testid="adm-dashboard-retry">' +
+          icon('refresh', 'sm') +
+          'Retry</button></div>'
+        : '';
       const briefingPrompt =
         'Using the live ERP data, create an executive briefing. Summarize overdue receivables and payables, highlight companies with negative net income, and recommend the three highest-priority actions. Group financial figures by company and currency.';
       const aiSignals = [
@@ -9365,12 +9716,13 @@ Email,Email,Lowercase and validate format`,
         },
       ];
       body =
+        loadBanner +
         '<div class="stats" data-testid="admin-stats"><div class="stat"><b data-testid="adm-stat-users">' +
-        state.users.length +
+        userNum(state.users.length) +
         '</b><span>Users (' +
-        state.users.filter((x) => x.role === 'admin').length +
+        userNum(state.users.filter((x) => x.role === 'admin').length) +
         ' admin)</span></div><div class="stat"><b data-testid="adm-stat-suspended">' +
-        state.users.filter((x) => x.status !== 'active').length +
+        userNum(state.users.filter((x) => x.status !== 'active').length) +
         '</b><span>Suspended</span></div><div class="stat"><b data-testid="adm-stat-agents">' +
         state.agents.length +
         '</b><span>Agents</span></div><div class="stat"><b data-testid="adm-stat-docs">' +
@@ -9378,9 +9730,9 @@ Email,Email,Lowercase and validate format`,
         '</b><span>Documents</span></div><div class="stat"><b data-testid="adm-stat-chats">' +
         state.chats.length +
         '</b><span>Chats, all users</span></div><div class="stat"><b data-testid="adm-stat-companies">' +
-        (DB ? dbq1('SELECT COUNT(*) FROM companies') : 0) +
+        dbNum(DB ? dbq1('SELECT COUNT(*) FROM companies') : 0) +
         '</b><span>Companies</span></div><div class="stat"><b data-testid="adm-stat-ai-signals">' +
-        aiSignalCount.toLocaleString('en-US') +
+        dbNum(aiSignalCount) +
         '</b><span>AI signals</span></div></div>' +
         '<div class="admin-ai-dashboard" data-testid="adm-ai-dashboard"><section class="card ai-briefing-card"><div class="ai-briefing-header"><div><span class="ai-briefing-kicker">' +
         icon('spark', 'sm') +
@@ -9399,7 +9751,7 @@ Email,Email,Lowercase and validate format`,
               '" data-testid="adm-ai-signal"><span class="ai-signal-title">' +
               esc(signal.title) +
               '</span><strong class="ai-signal-count">' +
-              signal.count.toLocaleString('en-US') +
+              dbNum(signal.count) +
               '</strong><small class="ai-signal-description">' +
               esc(signal.description) +
               '</small><span class="ai-signal-action">Ask Copilot ' +
@@ -9422,7 +9774,10 @@ Email,Email,Lowercase and validate format`,
               fmtAgo(a.ts) +
               '</small></span></div>',
           )
-          .join('') || '<div class="muted">No activity yet.</div>') +
+          .join('') ||
+          (loadErr.audit
+            ? '<div class="muted" data-testid="adm-recent-audit-error">Recent activity couldn’t be loaded. Use Retry above.</div>'
+            : '<div class="muted">No activity yet.</div>')) +
         '</div></section></div>' +
         '<section class="card" style="margin-top:14px"><h2>Roles and access</h2><p class="card-sub">What each role can do in this workspace. User limits marked “Turned off” are set in Settings.</p>' +
         roleMatrix() +
@@ -10331,6 +10686,8 @@ Email,Email,Lowercase and validate format`,
    the ERP database all live on the server. */
   state.users = [];
   state.audit = [];
+  // Errors from the last admin data load ('' = loaded), and when it ran.
+  var adminLoad = { users: '', audit: '', at: 0 };
 
   // Keep server-owned data when "Reset demo data" rebuilds the local workspace.
   function freshState() {
@@ -10511,14 +10868,32 @@ Email,Email,Lowercase and validate format`,
     DB = d;
     dbError = '';
   }
+  // Users and the audit log load separately, so one failing doesn't blank the other. The dashboard
+  // shows these messages instead of zeros.
   async function refreshAdminData() {
     if (!isAdmin()) return;
+    const [u, a] = await Promise.allSettled([api('/api/users'), api('/api/admin/audit')]);
+    if (u.status === 'fulfilled') {
+      state.users = u.value.users;
+      adminLoad.users = '';
+    } else adminLoad.users = u.reason.message;
+    if (a.status === 'fulfilled') {
+      state.audit = a.value.audit;
+      adminLoad.audit = '';
+    } else adminLoad.audit = a.reason.message;
+    adminLoad.at = now();
+    if (adminLoad.users || adminLoad.audit) toast(adminLoad.users || adminLoad.audit, 'error');
+  }
+  async function loadSnapshotSafely() {
     try {
-      const [u, a] = await Promise.all([api('/api/users'), api('/api/admin/audit')]);
-      state.users = u.users;
-      state.audit = a.audit;
+      await loadSnapshot();
     } catch (e) {
-      toast(e.message, 'error');
+      if (DB)
+        try {
+          DB.close();
+        } catch (x) {}
+      DB = null;
+      dbError = e.message;
     }
   }
   async function afterAuth(r) {
@@ -10526,14 +10901,8 @@ Email,Email,Lowercase and validate format`,
     state.users = [r.user];
     session.userId = r.user.id;
     state.settings.displayName = r.user.name;
-    if (r.user.role === 'admin') await refreshAdminData();
-    try {
-      await loadSnapshot();
-    } catch (e) {
-      DB = null;
-      dbError = e.message;
-    }
-    await loadServerAi();
+    // Independent requests: run them together instead of one after another.
+    await Promise.all([r.user.role === 'admin' ? refreshAdminData() : null, loadSnapshotSafely(), loadServerAi()]);
   }
   async function boot() {
     await initDb();
@@ -10635,8 +11004,28 @@ Email,Email,Lowercase and validate format`,
       action,
       detail: detail || '',
     });
-    if (session && session.token && (action === 'logout' || action === 'agent_deleted')) {
+    // Sign-out is reported by the logout handler, which waits for the server to end the session.
+    if (session && session.token && (action === 'agent_deleted' || action === 'briefing_generated')) {
       api('/api/auth/event', { method: 'POST', body: { action, detail } }).catch(() => {});
+    }
+  }
+  // Ends the session on the server before the page shows the sign-in screen, so the old token is
+  // already rejected by then. keepalive lets the request finish even if the tab is closing.
+  async function endServerSession() {
+    const token = session && session.token;
+    if (!token) return;
+    try {
+      await Promise.race([
+        fetch('/api/auth/event', {
+          method: 'POST',
+          keepalive: true,
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+          body: JSON.stringify({ action: 'logout', detail: 'Signed out' }),
+        }),
+        new Promise((resolve) => setTimeout(resolve, 5000)),
+      ]);
+    } catch (e) {
+      // Offline: the token still expires on its own.
     }
   }
   /* ---------- Admin-confirmed database changes ---------- */
@@ -10725,15 +11114,53 @@ Email,Email,Lowercase and validate format`,
       };
       switch (a) {
         case 'logout':
-          setTimeout(() => {
+          take();
+          if (ui.loggingOut) break;
+          ui.loggingOut = true;
+          stopGen();
+          endServerSession().then(() => {
+            ui.loggingOut = false;
+            session = null;
+            saveSession();
             state.users = [];
             state.audit = [];
+            adminLoad = { users: '', audit: '', at: 0 };
             if (DB)
               try {
                 DB.close();
               } catch (x) {}
             DB = null;
-          }, 0);
+            ui.login = {
+              email: '',
+              remember: true,
+              errors: {},
+              banner: '',
+              loading: false,
+              showPw: false,
+              attempts: 0,
+              lockUntil: 0,
+              capsOn: false,
+              step: 'email',
+            };
+            ui.modal = null;
+            go('login');
+            toast('Signed out');
+          });
+          break;
+        case 'adm-retry-load':
+          take();
+          if (el.disabled) break;
+          el.disabled = true;
+          Promise.all([refreshAdminData(), loadSnapshotSafely()]).then(() => {
+            render();
+            if (!adminLoad.users && !adminLoad.audit && DB) toast('Dashboard data loaded');
+          });
+          break;
+        case 'adm-try-chat':
+          // Not taken: the original handler opens the chat. Reload the data first so the briefing
+          // and worklists reflect the latest changes, including ones made by other admins.
+          // If the reload fails, the data already loaded is kept.
+          if (SQL && session && session.token) loadSnapshot().catch(() => {});
           break;
         case 'sso':
           take();
@@ -10917,30 +11344,16 @@ Email,Email,Lowercase and validate format`,
           focusInvalid();
           return;
         }
-        api('/api/auth/check-email', { method: 'POST', body: { email } })
-          .then((r) => {
-            if (!r.exists) L.errors.email = 'We couldn’t find an account with that email.';
-            else if (r.provider !== 'email')
-              L.errors.email =
-                'This account signs in with ' + cap1(r.provider) + '. Use Continue with ' + cap1(r.provider) + '.';
-            else {
-              L.step = 'password';
-              state.users = [
-                { id: 'pending', name: r.name || r.email.split('@')[0], email: r.email, provider: r.provider },
-              ];
-            }
-            render();
-            if (L.step === 'password')
-              setTimeout(() => {
-                const p = $('#login-password');
-                if (p) p.focus();
-              }, 0);
-            else focusInvalid();
-          })
-          .catch((err) => {
-            L.banner = err.message;
-            render();
-          });
+        // Always continue to the password step without asking the server whether the account exists,
+        // so the page never reveals which email addresses are registered. A wrong email and a wrong
+        // password then get the same message.
+        L.step = 'password';
+        state.users = [{ id: 'pending', name: email.split('@')[0], email, provider: 'email' }];
+        render();
+        setTimeout(() => {
+          const p = $('#login-password');
+          if (p) p.focus();
+        }, 0);
         return;
       }
 
@@ -10969,7 +11382,7 @@ Email,Email,Lowercase and validate format`,
             else if (err.code === 'invalid_credentials') {
               const left = err.data.remaining;
               L.banner =
-                'Incorrect password.' +
+                'Incorrect email or password.' +
                 (left != null && left <= 2 ? ' ' + plural(left, 'attempt') + ' left before a 30-second lockout.' : '');
             } else L.banner = err.message;
             render();
@@ -11059,11 +11472,14 @@ Email,Email,Lowercase and validate format`,
   // Fresh data when opening the admin console or coming back to the tab.
   window.addEventListener('hashchange', () => {
     if (/^#admin/.test(location.hash) && isAdmin()) {
-      const jobs = [refreshAdminData()];
+      // Sign-in has just loaded everything; don't fetch it a second time on the way to the dashboard.
+      const fresh = now() - adminLoad.at < 5000 && !adminLoad.users && !adminLoad.audit;
+      const jobs = fresh ? [] : [refreshAdminData()];
       if (location.hash === '#admin-database') jobs.push(loadSnapshot().catch(() => {}));
-      Promise.all(jobs).then(() => {
-        if (route.name === 'admin') render();
-      });
+      if (jobs.length)
+        Promise.all(jobs).then(() => {
+          if (route.name === 'admin') render();
+        });
     }
   });
   document.addEventListener('visibilitychange', () => {

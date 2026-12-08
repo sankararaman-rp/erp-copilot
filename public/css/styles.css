@@ -1073,6 +1073,21 @@ input[type='range'] {
 .list-rows > *:first-child {
   border-top: 0;
 }
+/* Long unbroken text such as email addresses wraps instead of running out of the panel. */
+.list-rows .wrap {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.admin-ai-dashboard > * {
+  min-width: 0;
+}
+.dash-load-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 14px;
+}
 .list-rows a {
   color: var(--text);
   text-decoration: none;
@@ -2381,7 +2396,7 @@ table.tbl {
     grid-template-columns: 1fr;
   }
   .admin-ai-dashboard {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 620px) {

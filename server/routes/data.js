@@ -82,13 +82,17 @@ router.get(
   requireAuth,
   ah(async (req, res) => {
     const db = getDb();
-    const tables = {};
-    for (const t of Object.keys(PK)) {
-      tables[t] = await db
-        .collection(t)
-        .find({}, { projection: { _id: 0 } })
-        .toArray();
-    }
+    const names = Object.keys(PK);
+    // Read the collections in parallel: one round trip to MongoDB instead of eleven in a row.
+    const rows = await Promise.all(
+      names.map((t) =>
+        db
+          .collection(t)
+          .find({}, { projection: { _id: 0 } })
+          .toArray(),
+      ),
+    );
+    const tables = Object.fromEntries(names.map((t, i) => [t, rows[i]]));
     res.json({ schema: getSchema(), tables });
   }),
 );

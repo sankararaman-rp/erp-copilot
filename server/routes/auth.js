@@ -304,18 +304,14 @@ async function loginResponse(user, via) {
   return { token: signToken(user), user: publicUser({ ...user, lastLogin: Date.now() }), policy: await getPolicy() };
 }
 
-// Step 1 of email sign-in: tells the page which sign-in method the account uses.
-router.post(
-  '/check-email',
-  ah(async (req, res) => {
-    const email = normEmail(req.body && req.body.email);
-    if (!EMAIL_RE.test(email))
-      return res.status(400).json({ error: 'validation', message: 'Enter a valid email address.' });
-    const u = await users().findOne({ email });
-    // Only what the sign-in page needs: never the account holder's name.
-    res.json(u ? { exists: true, email: u.email, provider: u.provider } : { exists: false });
-  }),
-);
+// Step 1 of email sign-in. Kept for older pages, but it never looks the address up: the answer is
+// the same whether or not an account exists, so nobody can use it to find registered emails.
+router.post('/check-email', (req, res) => {
+  const email = normEmail(req.body && req.body.email);
+  if (!EMAIL_RE.test(email))
+    return res.status(400).json({ error: 'validation', message: 'Enter a valid email address.' });
+  res.json({ exists: true, email, provider: 'email' });
+});
 
 router.post(
   '/login',
@@ -351,9 +347,11 @@ router.post(
           .json({ error: 'locked', message: 'Too many failed attempts.', retryAfter: LOCK_MS / 1000 });
       }
       attempts.set(email, a);
-      return res
-        .status(401)
-        .json({ error: 'invalid_credentials', message: 'Incorrect password.', remaining: MAX_ATTEMPTS - a.count });
+      return res.status(401).json({
+        error: 'invalid_credentials',
+        message: 'Incorrect email or password.',
+        remaining: MAX_ATTEMPTS - a.count,
+      });
     }
     attempts.delete(email);
     if (user.status !== 'active') {
@@ -646,7 +644,7 @@ router.post(
   requireAuth,
   ah(async (req, res) => {
     const action = String((req.body && req.body.action) || '');
-    if (!['logout', 'agent_deleted'].includes(action))
+    if (!['logout', 'agent_deleted', 'briefing_generated'].includes(action))
       return res.status(400).json({ error: 'validation', message: 'Unknown event.' });
     await logEvent(req.user, action, String(req.body.detail || '').slice(0, 500));
     // Signing out ends the session on the server too, so a copied token stops working.

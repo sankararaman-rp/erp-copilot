@@ -2,6 +2,7 @@
 const express = require('express');
 const path = require('path');
 const helmet = require('helmet');
+const compression = require('compression');
 const { rateLimit } = require('express-rate-limit');
 const config = require('./config');
 
@@ -45,6 +46,9 @@ function createApp() {
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
     next();
   });
+  // Gzip cuts the page, the SQL engine and the data snapshot to about a quarter of their size.
+  // Nova Live answers stream token by token, so they are left uncompressed.
+  app.use(compression({ filter: (req, res) => !req.path.startsWith('/api/ai/') && compression.filter(req, res) }));
 
   // Brute-force protection for sign-in style endpoints (per IP, 15 minutes) and a general API ceiling.
   const authLimiter = rateLimit({
@@ -82,7 +86,11 @@ function createApp() {
   app.use('/api', (req, res) => res.status(404).json({ error: 'not_found', message: 'Unknown API route.' }));
 
   // SQL engine used by the browser to answer Chat questions over the snapshot.
-  app.use('/vendor', express.static(path.join(__dirname, '..', 'node_modules', 'sql.js', 'dist'), { index: false }));
+  // It only changes when the sql.js package is upgraded, so browsers may keep it for a day.
+  app.use(
+    '/vendor',
+    express.static(path.join(__dirname, '..', 'node_modules', 'sql.js', 'dist'), { index: false, maxAge: '1d' }),
+  );
   app.use(express.static(path.join(__dirname, '..', 'public')));
 
   app.use((err, req, res, next) => {
