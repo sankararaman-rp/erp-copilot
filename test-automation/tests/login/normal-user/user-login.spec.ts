@@ -173,9 +173,8 @@ test.describe('User Login', () => {
       'TC_USR_14 - Deleted user cannot log in',
       {
         annotation: {
-          type: 'bug',
-          description:
-            'BUG-01 (bug-reports/login-admin-bug-report.md): deleted user gets "We couldn’t find an account with that email." instead of the generic invalid-credentials error - remove test.fail() once fixed',
+          type: 'retest',
+          description: 'BUG-01 (bug-reports/login-admin-bug-report.md) - fixed in the app; this test confirms the fix',
         },
       },
       async ({ loginPage }) => {
@@ -186,9 +185,9 @@ test.describe('User Login', () => {
 
         expect(result.outcome, 'login fails').toBe('error');
         await loginPage.expectOnLoginPage();
-        // Known app bug (same root cause as TC_ADM_09): only this check is expected to fail.
-        test.fail();
+        // Same generic error as a wrong password; nothing says the account no longer exists.
         expect(result.message, 'generic invalid credentials error').toMatch(TEXT.invalidCredentials);
+        expect(result.message, 'does not reveal the account is gone').not.toMatch(TEXT.unknownAccount);
       },
     );
 

@@ -29,6 +29,11 @@ if (!process.env.BASE_URL) {
 const RESULT_FOLDERS: Record<string, string> = {
   'login/admin-user': 'test-results/login/admin',
   'login/normal-user': 'test-results/login/normal-user',
+  'dashboard/admin-user': 'test-results/dashboard/admin-user',
+  'dashboard/security': 'test-results/dashboard/security',
+  'dashboard/ui': 'test-results/dashboard/ui',
+  // Whole dashboard suite - keep after the sub-folders above (first match wins).
+  'tests/dashboard': 'test-results/dashboard/all',
 };
 if (process.env.RESULTS_DIR === undefined) {
   const cliArgs = process.argv.slice(2).map((arg) => arg.replace(/\\/g, '/'));
@@ -64,7 +69,12 @@ export default defineConfig({
   timeout: 120_000,
 
   /* Reporter to use. See https://playwright.dev/docs/test-reporters */
-  reporter: [['html', { outputFolder: resultsDir ? `${resultsDir}/report` : 'playwright-report' }]],
+  /* HTML report to open; results.json is read by scripts/run-all.js for the combined summary. */
+  reporter: [
+    ['html', { outputFolder: resultsDir ? `${resultsDir}/report` : 'playwright-report', open: 'never' }],
+    ['json', { outputFile: resultsDir ? `${resultsDir}/results.json` : 'test-results/results.json' }],
+    ['list'],
+  ],
 
   /* Shared settings for all the projects below. See https://playwright.dev/docs/api/class-testoptions. */
   use: {

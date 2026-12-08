@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "test": "playwright test",
+    "test:all": "node scripts/run-all.js",
     "test:chromium": "playwright test --project=chromium",
     "test:safari": "playwright test --project=safari",
     "test:headed": "playwright test --headed",
@@ -16,7 +17,15 @@
     "test:edge": "playwright test --project=edge",
     "test:firefox": "playwright test --project=firefox",
     "test:user": "playwright test tests/login/normal-user",
-    "report:user": "playwright show-report test-results/login/normal-user/report"
+    "report:user": "playwright show-report test-results/login/normal-user/report",
+    "test:dashboard": "playwright test tests/dashboard",
+    "report:dashboard": "playwright show-report test-results/dashboard/all/report",
+    "test:dashboard:admin": "playwright test tests/dashboard/admin-user",
+    "report:dashboard:admin": "playwright show-report test-results/dashboard/admin-user/report",
+    "test:dashboard:security": "playwright test tests/dashboard/security",
+    "report:dashboard:security": "playwright show-report test-results/dashboard/security/report",
+    "test:dashboard:ui": "playwright test tests/dashboard/ui",
+    "report:dashboard:ui": "playwright show-report test-results/dashboard/ui/report"
   },
   "keywords": [],
   "author": "",

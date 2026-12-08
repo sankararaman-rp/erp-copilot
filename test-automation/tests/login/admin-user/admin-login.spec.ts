@@ -14,6 +14,9 @@ import {
   swapCase,
 } from '../support/test-data';
 
+/** "Incorrect email or password. 2 attempts left before a 30-second lockout." -> "Incorrect email or password." */
+const genericPart = (message: string) => message.replace(/\s*\d+ attempts? left\b.*$/i, '').trim();
+
 test.describe('Admin Login', () => {
   test.beforeEach(async ({ loginPage }) => {
     await loginPage.goto();
@@ -118,9 +121,8 @@ test.describe('Admin Login', () => {
     'TC_ADM_09 - Login with unregistered email',
     {
       annotation: {
-        type: 'bug',
-        description:
-          'BUG-01 (bug-reports/login-admin-bug-report.md): unknown email shows "We couldn’t find an account with that email." - remove test.fail() once fixed',
+        type: 'retest',
+        description: 'BUG-01 (bug-reports/login-admin-bug-report.md) - fixed in the app; this test confirms the fix',
       },
     },
     async ({ loginPage }) => {
@@ -130,11 +132,13 @@ test.describe('Admin Login', () => {
 
       expect(unregistered.outcome).toBe('error');
       await loginPage.expectOnLoginPage();
-      // Must not reveal that the email does not exist.
-      // Known app bug BUG-01: only this check is expected to fail. When the app is fixed the
-      // test passes, Playwright reports an unexpected pass - then delete the next line.
-      test.fail();
-      expect(unregistered.message, 'same generic error as a wrong password').toBe(wrongPassword.message);
+      // Must not reveal that the email does not exist: same step, same generic error.
+      // Failed attempts are counted per email, so the "N attempts left before a 30-second lockout"
+      // part can differ between the two emails; only the error itself is compared.
+      expect(unregistered.stage, 'unknown email goes on to the password step').toBe('password');
+      expect(genericPart(unregistered.message), 'same generic error as a wrong password').toBe(
+        genericPart(wrongPassword.message),
+      );
     },
   );
 

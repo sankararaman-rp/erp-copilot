@@ -52,6 +52,8 @@ export const TEST_IDS = {
   forgotPassword: 'link-forgot-password',
   passwordError: 'error-password',
   loginErrorBanner: 'login-error-banner',
+  /** "Too many failed attempts. Try again in N seconds." - shown instead of the error banner while locked. */
+  loginLockout: 'login-lockout',
 
   // After login
   toastContainer: 'toast-container',
@@ -66,6 +68,7 @@ export const SELECTORS = {
     `[data-testid="${TEST_IDS.emailError}"]`,
     `[data-testid="${TEST_IDS.passwordError}"]`,
     `[data-testid="${TEST_IDS.loginErrorBanner}"]`,
+    `[data-testid="${TEST_IDS.loginLockout}"]`,
   ].join(', '),
   /** Admin console links: Users, Agents, ERP Data, Audit log, Settings. */
   adminOnlyLinks: 'a[href^="#admin-"]',
