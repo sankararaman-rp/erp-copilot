@@ -638,6 +638,20 @@ router.get(
   }),
 );
 
+// Chats are kept in each user's browser; the browser reports how many there are so the admin
+// Users list can show the number for every user, not only for chats in the admin's own browser.
+router.put(
+  '/me/chat-count',
+  requireAuth,
+  ah(async (req, res) => {
+    const count = Number(req.body && req.body.count);
+    if (!Number.isInteger(count) || count < 0 || count > 100000)
+      return res.status(400).json({ error: 'validation', message: 'Chat count must be a whole number.' });
+    if (req.user.chatCount !== count) await users().updateOne({ id: req.user.id }, { $set: { chatCount: count } });
+    res.json({ ok: true, chatCount: count });
+  }),
+);
+
 // Events the browser reports (everything else is logged by the server itself).
 router.post(
   '/event',

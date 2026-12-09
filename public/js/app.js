@@ -9481,6 +9481,13 @@ Email,Email,Lowercase and validate format`,
       '</tbody></table></div>'
     );
   }
+  // Chats are stored per browser: the server keeps the count each user's browser reports. For the
+  // signed-in admin, this browser's own count is the freshest.
+  function userChatCount(x) {
+    const local = state.chats.filter((c) => c.ownerId === x.id && !c.temp).length;
+    if (session && x.id === session.userId) return local;
+    return Math.max(Number(x.chats) || 0, local);
+  }
   function admUsers() {
     const A = ui.adm;
     const q = A.uq.trim().toLowerCase();
@@ -9849,14 +9856,19 @@ Email,Email,Lowercase and validate format`,
               cap1(x.status) +
               '</span></td><td>' +
               (x.lastLogin ? fmtAgo(x.lastLogin) : 'Never') +
-              '</td><td>' +
-              state.chats.filter((c) => c.ownerId === x.id).length +
+              '</td><td data-testid="adm-user-chats">' +
+              userChatCount(x) +
               '</td>' +
               '<td><button class="btn sm ghost" data-action="adm-edit-user" data-id="' +
               x.id +
-              '" data-testid="adm-btn-edit-user">Edit</button><button class="btn sm ghost" data-action="adm-toggle-user" data-id="' +
+              '" data-testid="adm-btn-edit-user" aria-label="Edit ' +
+              esc(x.name) +
+              '">Edit</button><button class="btn sm ghost" data-action="adm-toggle-user" data-id="' +
               x.id +
-              '" data-testid="adm-btn-toggle-status" ' +
+              '" data-testid="adm-btn-toggle-status" aria-label="' +
+              (x.status === 'active' ? 'Suspend ' : 'Activate ') +
+              esc(x.name) +
+              '" ' +
               (self ? 'disabled title="You can’t suspend yourself"' : '') +
               '>' +
               (x.status === 'active' ? 'Suspend' : 'Activate') +
@@ -9864,11 +9876,15 @@ Email,Email,Lowercase and validate format`,
               (x.provider === 'email'
                 ? '<button class="btn sm ghost" data-action="adm-reset-pw" data-id="' +
                   x.id +
-                  '" data-testid="adm-btn-reset-password">Reset password</button>'
+                  '" data-testid="adm-btn-reset-password" aria-label="Reset password for ' +
+                  esc(x.name) +
+                  '">Reset password</button>'
                 : '') +
               '<button class="btn sm ghost danger-text" data-action="adm-delete-user" data-id="' +
               x.id +
-              '" data-testid="adm-btn-delete-user" ' +
+              '" data-testid="adm-btn-delete-user" aria-label="Delete ' +
+              esc(x.name) +
+              '" ' +
               (self ? 'disabled title="You can’t delete yourself"' : '') +
               '>Delete</button></td></tr>'
             );
@@ -9879,6 +9895,15 @@ Email,Email,Lowercase and validate format`,
           ? ''
           : '<div class="empty" data-testid="adm-users-empty" style="margin:12px 0">No users match these filters.</div>') +
         '</section>';
+      // The list couldn't be loaded: say so and offer Retry instead of showing a stale or empty table.
+      if (typeof adminLoad === 'object' && adminLoad.users)
+        body =
+          '<div class="banner dash-load-error" role="alert" data-testid="adm-users-error"><span><b>Users couldn’t be loaded.</b> ' +
+          esc(adminLoad.users) +
+          '</span><button class="btn sm" data-action="adm-retry-load" data-testid="adm-users-retry">' +
+          icon('refresh', 'sm') +
+          'Retry</button></div>' +
+          body;
     } else if (tab === 'agents') {
       title = 'Agents';
       body =
@@ -10048,9 +10073,7 @@ Email,Email,Lowercase and validate format`,
         (e.email ? ' invalid' : '') +
         '" id="xu-email" name="email" type="email" value="' +
         esc(v.email || '') +
-        '" data-testid="adm-input-user-email" ' +
-        (m.id ? 'readonly' : '') +
-        '>' +
+        '" data-testid="adm-input-user-email" autocomplete="off">' +
         fieldErr(e, 'email', 'adm-error-user-email') +
         '<div class="grid2"><div><label class="lbl" for="xu-role">Role</label><select class="inp' +
         (e.role ? ' invalid' : '') +
@@ -10908,6 +10931,86 @@ Email,Email,Lowercase and validate format`,
     adminLoad.at = now();
     if (adminLoad.users || adminLoad.audit) toast(adminLoad.users || adminLoad.audit, 'error');
   }
+  // Puts a user returned by the server into the list (replacing the old copy, or adding a new one).
+  function applyUserUpdate(user) {
+    if (!user || !user.id) return;
+    const i = state.users.findIndex((x) => x.id === user.id);
+    if (i >= 0) state.users[i] = Object.assign({}, state.users[i], user);
+    else state.users.push(user);
+  }
+  // A user action failed. If the user no longer exists (deleted elsewhere), drop the row and reload the list.
+  function userActionFailed(err, id) {
+    if (err && err.status === 404) {
+      state.users = state.users.filter((x) => x.id !== id);
+      render();
+      toast('This user no longer exists. The list has been refreshed.', 'error');
+      refreshAdminData().then(() => render());
+      return;
+    }
+    render();
+    toast((err && err.message) || 'Something went wrong.', 'error');
+  }
+  // Chats are stored in this browser. Tell the server how many this user has, so the admin Users
+  // list shows the right number for everyone. Sent only when the number changes.
+  let chatCountSent = null,
+    chatCountTimer = 0;
+  function reportChatCount() {
+    if (!session || !session.token || !session.userId) return;
+    clearTimeout(chatCountTimer);
+    chatCountTimer = setTimeout(() => {
+      if (!session || !session.token) return;
+      const count = state.chats.filter((c) => c.ownerId === session.userId && !c.temp).length;
+      const key = session.userId + ':' + count;
+      if (key === chatCountSent) return;
+      chatCountSent = key;
+      api('/api/auth/me/chat-count', { method: 'PUT', body: { count } })
+        .then(() => {
+          const me = state.users.find((x) => x.id === session.userId);
+          if (me) me.chats = count;
+        })
+        .catch(() => {
+          chatCountSent = null;
+        });
+    }, 800);
+  }
+  // Keep Tab and Shift+Tab inside an open dialog.
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key !== 'Tab') return;
+      const dlg = document.querySelector('#modal-root [role="dialog"]');
+      if (!dlg) return;
+      const items = Array.from(
+        dlg.querySelectorAll(
+          'a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((n) => n.offsetParent !== null || n === document.activeElement);
+      if (!items.length) {
+        e.preventDefault();
+        return;
+      }
+      const first = items[0],
+        last = items[items.length - 1],
+        active = document.activeElement;
+      if (!dlg.contains(active)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (e.shiftKey && active === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    },
+    true,
+  );
+  const saveBeforeChatCount = save;
+  save = function () {
+    const r = saveBeforeChatCount.apply(this, arguments);
+    reportChatCount();
+    return r;
+  };
   async function loadSnapshotSafely() {
     try {
       await loadSnapshot();
@@ -10927,6 +11030,8 @@ Email,Email,Lowercase and validate format`,
     state.settings.displayName = r.user.name;
     // Independent requests: run them together instead of one after another.
     await Promise.all([r.user.role === 'admin' ? refreshAdminData() : null, loadSnapshotSafely(), loadServerAi()]);
+    chatCountSent = null;
+    reportChatCount();
   }
   async function boot() {
     await initDb();
@@ -11201,14 +11306,18 @@ Email,Email,Lowercase and validate format`,
         case 'adm-toggle-user': {
           take();
           const u = state.users.find((x) => x.id === id);
-          if (!u) break;
+          if (!u || el.disabled) break;
+          el.disabled = true;
           api('/api/users/' + id, { method: 'PATCH', body: { status: u.status === 'active' ? 'suspended' : 'active' } })
             .then(async (r) => {
-              await refreshAdminData();
+              // Show the new status at once; the list filters are re-applied on render.
+              applyUserUpdate(r.user);
               render();
               toast(r.user.name + (r.user.status === 'active' ? ' activated' : ' suspended'));
+              await refreshAdminData();
+              render();
             })
-            .catch((err) => toast(err.message, 'error'));
+            .catch((err) => userActionFailed(err, id));
           break;
         }
         case 'adm-reset-pw': {
@@ -11227,7 +11336,7 @@ Email,Email,Lowercase and validate format`,
                   render();
                   toast('Temporary password for ' + u.email + ': ' + r.temporaryPassword);
                 })
-                .catch((err) => toast(err.message, 'error')),
+                .catch((err) => userActionFailed(err, id)),
           );
           break;
         }
@@ -11256,11 +11365,13 @@ Email,Email,Lowercase and validate format`,
                     if (ag.ownerId === id) ag.ownerId = session.userId;
                   });
                   save();
-                  await refreshAdminData();
+                  state.users = state.users.filter((x) => x.id !== id);
                   render();
                   toast('User deleted');
+                  await refreshAdminData();
+                  render();
                 })
-                .catch((err) => toast(err.message, 'error')),
+                .catch((err) => userActionFailed(err, id)),
           );
           break;
         }
@@ -11462,6 +11573,8 @@ Email,Email,Lowercase and validate format`,
       if (kind === 'x-user') {
         const m = ui.modal,
           id = f.dataset.id;
+        // A second click or Enter while the first request is running does nothing.
+        if (!m || m.saving) return;
         const body = {
           name: f.elements.name.value.trim(),
           email: f.elements.email.value.trim(),
@@ -11471,22 +11584,55 @@ Email,Email,Lowercase and validate format`,
           body.provider = 'email';
           body.password = f.elements.password ? f.elements.password.value : '';
         }
+        let patch = null;
+        if (id) {
+          const cur = state.users.find((x) => x.id === id) || m.values || {};
+          patch = {};
+          if (body.name !== cur.name) patch.name = body.name;
+          if (body.email.toLowerCase() !== String(cur.email || '').toLowerCase()) patch.email = body.email;
+          if (body.role !== cur.role) patch.role = body.role;
+          if (!Object.keys(patch).length) {
+            closeModal();
+            toast('No changes to save');
+            return;
+          }
+        }
+        const setSaving = (on) => {
+          m.saving = on;
+          const btn = f.querySelector('[data-testid="adm-btn-save-user"]');
+          if (btn) {
+            btn.disabled = on;
+            btn.setAttribute('aria-busy', on ? 'true' : 'false');
+            btn.textContent = on ? 'Saving…' : id ? 'Save changes' : 'Add user';
+          }
+        };
+        setSaving(true);
         const req = id
-          ? api('/api/users/' + id, { method: 'PATCH', body: { name: body.name, role: body.role } })
+          ? api('/api/users/' + id, { method: 'PATCH', body: patch })
           : api('/api/users', { method: 'POST', body });
         req
-          .then(async () => {
+          .then(async (r) => {
             closeModal();
+            if (r && r.user) applyUserUpdate(r.user);
+            render();
+            toast(id ? (r && r.changed === false ? 'No changes to save' : 'User updated') : 'User added');
             await refreshAdminData();
             render();
-            toast(id ? 'User updated' : 'User added');
           })
           .catch((err) => {
-            if (err.code === 'validation' && err.data.fields) {
-              m.values = Object.assign({}, m.values, body);
+            if (ui.modal !== m) return;
+            m.saving = false;
+            m.values = Object.assign({}, m.values, { name: body.name, email: body.email, role: body.role });
+            if (err.code === 'validation' && err.data && err.data.fields) {
               m.errors = err.data.fields;
               renderModal();
-            } else toast(err.message, 'error');
+            } else if (id && err.status === 404) {
+              closeModal();
+              userActionFailed(err, id);
+            } else {
+              renderModal();
+              toast(err.message, 'error');
+            }
           });
       }
     },

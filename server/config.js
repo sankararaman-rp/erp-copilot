@@ -48,6 +48,9 @@ config.ADMIN_NAME = process.env.ADMIN_NAME || 'Administrator';
 // Requests per IP: sign-in style endpoints per 15 minutes, all API calls per minute.
 config.AUTH_RATE_LIMIT = Number(process.env.AUTH_RATE_LIMIT) || 30;
 config.API_RATE_LIMIT = Number(process.env.API_RATE_LIMIT) || 600;
+// Creating users and resetting passwords hash a password each time (slow by design), so a burst
+// can exhaust the server. Requests per admin per minute for those two actions.
+config.USER_WRITE_RATE_LIMIT = Number(process.env.USER_WRITE_RATE_LIMIT) || 20;
 
 // Number of reverse proxies in front of the app (Render: 1). Needed so rate limits see the real client IP.
 // Defaults to 1 in production and 0 (trust nothing) locally.

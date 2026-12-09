@@ -2119,6 +2119,38 @@ table.tbl {
 .modal.wide {
   max-width: 760px;
 }
+/* Forms wrap the head, body and buttons: keep the buttons visible and scroll only the body,
+   so Save stays reachable when the page is zoomed or the window is short. */
+.modal {
+  overflow: hidden;
+  /* A percentage of the overlay's grid row isn't a fixed height, so cap against the viewport. */
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+}
+.modal > form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 100%;
+  flex: 1 1 auto;
+}
+.modal-body {
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.modal-head,
+.modal-foot {
+  flex: 0 0 auto;
+}
+@media (max-height: 420px) {
+  .overlay {
+    padding: 8px;
+  }
+  .modal {
+    max-height: calc(100vh - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+}
 .modal-head {
   display: flex;
   justify-content: space-between;
@@ -2704,15 +2736,19 @@ pre.sql {
   align-items: center;
   gap: 8px;
 }
+/* Solid colours (not a translucent tint), so the contrast is the same on any background:
+   light 5.6:1, dark 7.6:1. */
 .pill.role-admin {
-  background: rgba(245, 165, 36, 0.2);
-  color: #b86e00;
+  background: #fdecc8;
+  color: #8a5200;
 }
 :root[data-theme='dark'] .pill.role-admin {
+  background: #4a3410;
   color: #ffc15e;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) .pill.role-admin {
+    background: #4a3410;
     color: #ffc15e;
   }
 }

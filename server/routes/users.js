@@ -5,24 +5,60 @@ const { getDb } = require('../db');
 const { requireAuth, requireAdmin, publicUser } = require('../middleware/auth');
 const { logEvent } = require('../audit');
 const { ah, EMAIL_RE, rid, BCRYPT_ROUNDS, passwordProblem, tempPassword } = require('../util');
+const { rateLimit } = require('express-rate-limit');
+const { USER_WRITE_RATE_LIMIT } = require('../config');
 
 router.use(requireAuth, requireAdmin);
 const users = () => getDb().collection('users');
 const fail = (res, fields) =>
   res.status(400).json({ error: 'validation', message: 'Check the highlighted fields.', fields });
 const activeAdmins = () => users().countDocuments({ role: 'admin', status: 'active' });
+const ROLES = ['admin', 'user'];
+
+// Create user and reset password each hash a password; cap them per admin so a burst can't take the server down.
+const userWriteLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: USER_WRITE_RATE_LIMIT,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req) => 'user-write:' + req.user.id,
+  handler: (req, res) =>
+    res.status(429).json({ error: 'rate_limited', message: 'Too many requests. Wait a minute and try again.' }),
+});
 
 router.get(
   '/',
   ah(async (req, res) => {
-    const list = await users().find({}).toArray();
+    // Only the fields the list shows: password hashes and OAuth IDs never leave the database here.
+    const list = await users()
+      .find(
+        {},
+        {
+          projection: {
+            _id: 0,
+            id: 1,
+            name: 1,
+            email: 1,
+            role: 1,
+            provider: 1,
+            status: 1,
+            createdAt: 1,
+            lastLogin: 1,
+            mustChangePassword: 1,
+            chatCount: 1,
+          },
+        },
+      )
+      .toArray();
     list.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
-    res.json({ users: list.map(publicUser) });
+    // chats: the number each user's browser last reported (chats are stored in the browser).
+    res.json({ users: list.map((u) => ({ ...publicUser(u), chats: Number(u.chatCount) || 0 })) });
   }),
 );
 
 router.post(
   '/',
+  userWriteLimiter,
   ah(async (req, res) => {
     const b = req.body || {};
     const v = {
@@ -30,10 +66,11 @@ router.post(
       email: String(b.email || '')
         .trim()
         .toLowerCase(),
-      role: b.role === 'admin' ? 'admin' : 'user',
+      role: b.role === undefined || b.role === null || b.role === '' ? 'user' : b.role,
       password: String(b.password || ''),
     };
     const f = {};
+    if (!ROLES.includes(v.role)) f.role = 'Choose Admin or User';
     if (!v.name) f.name = 'Full name is required';
     else if (v.name.length < 2 || v.name.length > 60) f.name = 'Name must be 2 to 60 characters';
     if (!v.email) f.email = 'Email is required';
@@ -70,13 +107,25 @@ router.patch(
     const b = req.body || {};
     const set = {};
     const self = u.id === req.user.id;
+    // Only fields that actually change are written, so saving an unchanged form writes nothing.
     if (b.name !== undefined) {
       const name = String(b.name).trim();
       if (name.length < 2 || name.length > 60) return fail(res, { name: 'Name must be 2 to 60 characters' });
-      set.name = name;
+      if (name !== u.name) set.name = name;
+    }
+    if (b.email !== undefined) {
+      const email = String(b.email || '')
+        .trim()
+        .toLowerCase();
+      if (email !== u.email) {
+        if (!email) return fail(res, { email: 'Email is required' });
+        if (!EMAIL_RE.test(email)) return fail(res, { email: 'Enter a valid email address' });
+        if (await users().findOne({ email })) return fail(res, { email: 'A user with this email already exists' });
+        set.email = email;
+      }
     }
     if (b.role !== undefined && b.role !== u.role) {
-      if (!['admin', 'user'].includes(b.role)) return fail(res, { role: 'Choose Admin or User' });
+      if (!ROLES.includes(b.role)) return fail(res, { role: 'Choose Admin or User' });
       if (u.role === 'admin') {
         if (self) return fail(res, { role: 'You can’t remove your own admin role' });
         if ((await users().countDocuments({ role: 'admin' })) <= 1)
@@ -93,19 +142,27 @@ router.patch(
       }
       set.status = b.status;
     }
-    if (!Object.keys(set).length) return res.json({ user: publicUser(u) });
+    const out = (doc) => ({ ...publicUser(doc), chats: Number(doc.chatCount) || 0 });
+    if (!Object.keys(set).length) return res.json({ user: out(u), changed: false });
     // A role change or suspension also ends the user's open sessions.
     const update = set.role || set.status ? { $set: set, $inc: { tokenVersion: 1 } } : { $set: set };
-    await users().updateOne({ id: u.id }, update);
+    try {
+      await users().updateOne({ id: u.id }, update);
+    } catch (e) {
+      if (e && e.code === 11000) return fail(res, { email: 'A user with this email already exists' });
+      throw e;
+    }
     if (set.role) await logEvent(req.user, 'role_changed', `${u.email} → ${set.role}`);
     if (set.status) await logEvent(req.user, set.status === 'active' ? 'user_activated' : 'user_suspended', u.email);
-    if (set.name && !set.role && !set.status) await logEvent(req.user, 'user_updated', u.email);
-    res.json({ user: publicUser({ ...u, ...set }) });
+    if (set.email) await logEvent(req.user, 'user_updated', `${u.email} → ${set.email}`);
+    else if (set.name && !set.role && !set.status) await logEvent(req.user, 'user_updated', u.email);
+    res.json({ user: out({ ...u, ...set }), changed: true });
   }),
 );
 
 router.post(
   '/:id/reset-password',
+  userWriteLimiter,
   ah(async (req, res) => {
     const u = await users().findOne({ id: req.params.id });
     if (!u) return res.status(404).json({ error: 'not_found', message: 'User not found.' });
