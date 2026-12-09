@@ -3806,7 +3806,42 @@ Email,Email,Lowercase and validate format`,
   }
 
   /* =================== Modals =================== */
+  // Remembers the control that opened a dialog, so focus can return to it when the dialog closes.
+  // The page may re-render while the dialog is open, so a selector is kept as well as the element.
+  function rememberModalOpener() {
+    if (ui.modal || ui.modalOpener) return;
+    const el = document.activeElement;
+    if (!el || el === document.body || el.closest('#modal-root')) return;
+    const attr = (n) => el.getAttribute(n);
+    const q = (n) => '[' + n + '="' + String(attr(n)).replace(/["\\]/g, '\\$&') + '"]';
+    let sel = '';
+    if (el.id) sel = '#' + CSS.escape(el.id);
+    else if (attr('data-testid')) sel = q('data-testid') + (attr('data-id') ? q('data-id') : '');
+    else if (attr('data-action')) sel = q('data-action') + (attr('data-id') ? q('data-id') : '');
+    ui.modalOpener = { el, sel };
+  }
+  function restoreModalOpener() {
+    const o = ui.modalOpener;
+    ui.modalOpener = null;
+    if (!o) return;
+    const pick = () => {
+      if (o.el && o.el.isConnected) return o.el;
+      return o.sel ? document.querySelector(o.sel) : null;
+    };
+    const focusIt = () => {
+      // Another dialog opened, or the user has already moved focus somewhere useful.
+      if (ui.modal || ui.palette) return;
+      const a = document.activeElement;
+      if (a && a !== document.body && !a.closest('#modal-root') && a.isConnected) return;
+      const el = pick();
+      if (el && !el.disabled) el.focus();
+    };
+    focusIt();
+    // If the page re-renders right after closing (e.g. after a save), focus the new copy of the button.
+    setTimeout(focusIt, 0);
+  }
   function openModal(m) {
+    rememberModalOpener();
     ui.modal = m;
     closePop();
     renderModal();
@@ -4092,7 +4127,9 @@ Email,Email,Lowercase and validate format`,
     }
     const m = ui.modal;
     if (!m) {
+      const wasOpen = !!root.firstChild;
       root.innerHTML = '';
+      if (wasOpen) restoreModalOpener();
       return;
     }
     root.innerHTML =
@@ -7817,7 +7854,13 @@ Email,Email,Lowercase and validate format`,
   }
   function dbAnswer(text) {
     if (!DB)
-      return { kind: 'db-error', text: 'The company database couldn’t be loaded' + (dbError ? ': ' + dbError : '.') };
+      return {
+        kind: 'db-error',
+        text:
+          typeof snapshotLoading !== 'undefined' && snapshotLoading
+            ? 'The company database is still loading. Try again in a moment.'
+            : 'The company database couldn’t be loaded' + (dbError ? ': ' + dbError : '.'),
+      };
     const t = text.trim(),
       low = t.toLowerCase();
     let m;
@@ -9159,7 +9202,9 @@ Email,Email,Lowercase and validate format`,
     }
     const m = ui.modal;
     if (!m) {
+      const wasOpen = !!root.firstChild;
       root.innerHTML = '';
+      if (wasOpen) restoreModalOpener();
       return;
     }
     root.innerHTML =
@@ -9707,7 +9752,7 @@ Email,Email,Lowercase and validate format`,
       const dbNum = (n) => (DB ? Number(n || 0).toLocaleString('en-US') : NA);
       const userNum = (n) => (loadErr.users ? NA : n);
       const problems = [
-        !DB ? 'ERP data: ' + (dbError || 'not loaded') : '',
+        !DB && !snapshotLoading ? 'ERP data: ' + (dbError || 'not loaded') : '',
         loadErr.users ? 'Users: ' + loadErr.users : '',
         loadErr.audit ? 'Recent activity: ' + loadErr.audit : '',
       ].filter(Boolean);
@@ -10881,18 +10926,28 @@ Email,Email,Lowercase and validate format`,
   }
 
   /* ---------- Database: snapshot from MongoDB into the in-browser SQL engine ---------- */
-  async function initDb() {
-    try {
-      SQL = await initSqlJs();
-    } catch (e) {
-      dbError = 'The SQL engine failed to load: ' + ((e && e.message) || e);
-    }
+  // Loads the SQL engine once. Boot starts it without waiting, so it downloads while sign-in runs;
+  // loadSnapshot waits for it.
+  let sqlInit = null;
+  // True while the ERP snapshot is still loading after sign-in (pages show "—" rather than an error).
+  var snapshotLoading = false;
+  function initDb() {
+    if (!sqlInit)
+      sqlInit = (async () => {
+        try {
+          SQL = await initSqlJs();
+        } catch (e) {
+          dbError = 'The SQL engine failed to load: ' + ((e && e.message) || e);
+        }
+      })();
+    return sqlInit;
   }
   function saveDb() {
     /* MongoDB is the source of truth; nothing to store locally. */
   }
   async function loadSnapshot() {
-    const s = await api('/api/data/snapshot');
+    const [s] = await Promise.all([api('/api/data/snapshot'), initDb()]);
+    if (!SQL) throw new Error(dbError || 'The SQL engine failed to load.');
     const d = new SQL.Database();
     d.exec(s.schema);
     d.exec('BEGIN');
@@ -11029,12 +11084,21 @@ Email,Email,Lowercase and validate format`,
     session.userId = r.user.id;
     state.settings.displayName = r.user.name;
     // Independent requests: run them together instead of one after another.
-    await Promise.all([r.user.role === 'admin' ? refreshAdminData() : null, loadSnapshotSafely(), loadServerAi()]);
+    // The admin Users, Agents, Audit log and Settings tabs don't use ERP data, so they open as soon as
+    // the user list is in; the ERP snapshot keeps loading in the background and the page refreshes after.
+    const admin = r.user.role === 'admin';
+    const erpLater = admin && /^#admin-(users|agents|audit|settings)\b/.test(location.hash);
+    snapshotLoading = true;
+    const snap = loadSnapshotSafely().then(() => {
+      snapshotLoading = false;
+      if (erpLater && dbReady && session) render();
+    });
+    await Promise.all([admin ? refreshAdminData() : null, erpLater ? null : snap, loadServerAi()]);
     chatCountSent = null;
     reportChatCount();
   }
   async function boot() {
-    await initDb();
+    initDb(); // not awaited: the engine downloads while the session is checked
     try {
       Object.assign(authProviders, await api('/api/auth/providers'));
     } catch (e) {

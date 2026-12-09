@@ -46,6 +46,19 @@ function createApp() {
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
     next();
   });
+  // A URL with a broken %-escape (e.g. /api/users/%E0%A4%A) can't be decoded. Answer 400 straight
+  // away, before sign-in checks, routing or static files see it, instead of failing later.
+  app.use((req, res, next) => {
+    // Only the path: the query-string parser already tolerates bad escapes.
+    const raw = String(req.originalUrl || req.url || '');
+    const q = raw.indexOf('?');
+    try {
+      decodeURIComponent(q >= 0 ? raw.slice(0, q) : raw);
+    } catch (e) {
+      return res.status(400).json({ error: 'bad_request', message: 'The request URL is not valid.' });
+    }
+    next();
+  });
   // Gzip cuts the page, the SQL engine and the data snapshot to about a quarter of their size.
   // Nova Live answers stream token by token, so they are left uncompressed.
   app.use(compression({ filter: (req, res) => !req.path.startsWith('/api/ai/') && compression.filter(req, res) }));
@@ -101,6 +114,11 @@ function createApp() {
     }
     if (err && err.type === 'entity.too.large') {
       return res.status(413).json({ error: 'too_large', message: 'The request is too large.' });
+    }
+    // Other client errors Express flags itself (e.g. a route parameter that can't be decoded).
+    const status = Number(err && (err.status || err.statusCode));
+    if (status >= 400 && status < 500) {
+      return res.status(status).json({ error: 'bad_request', message: 'The request is not valid.' });
     }
     console.error(err);
     res.status(500).json({ error: 'server_error', message: 'Something went wrong on the server.' });
