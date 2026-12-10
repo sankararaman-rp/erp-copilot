@@ -90,7 +90,16 @@
     if (d < 36e5) return Math.floor(d / 6e4) + ' min ago';
     if (d < DAY) return Math.floor(d / 36e5) + ' h ago';
     if (d < 7 * DAY) return Math.floor(d / DAY) + ' d ago';
-    return new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    // Dates from another year show the year, e.g. "27 Nov 2025".
+    const dt = new Date(t);
+    if (dt.getFullYear() !== new Date(now()).getFullYear()) return fmtDay(t);
+    return dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  }
+  // Full date with the year, e.g. "27 Nov 2025".
+  function fmtDay(t) {
+    const dt = new Date(t);
+    const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return dt.getDate() + ' ' + mon[dt.getMonth()] + ' ' + dt.getFullYear();
   }
   const initials = (s) =>
     String(s || '?')
@@ -553,11 +562,14 @@ Email,Email,Lowercase and validate format`,
   }
 
   /* =================== Storage =================== */
+  // The stored text this tab last read or wrote, so a change made in another tab can be spotted.
+  let storeRaw = null;
   function loadState() {
     try {
       const raw = localStorage.getItem(STORE);
       if (raw) {
         const s = JSON.parse(raw);
+        storeRaw = raw;
         if (s && s.v === 2 && Array.isArray(s.agents) && Array.isArray(s.docs) && Array.isArray(s.chats)) return s;
       }
     } catch (e) {}
@@ -585,7 +597,9 @@ Email,Email,Lowercase and validate format`,
   function save() {
     try {
       const copy = Object.assign({}, state, { chats: state.chats.filter((c) => !c.temp) });
-      localStorage.setItem(STORE, JSON.stringify(copy));
+      const raw = JSON.stringify(copy);
+      localStorage.setItem(STORE, raw);
+      storeRaw = raw;
     } catch (e) {
       if (!storageWarned) {
         storageWarned = true;
@@ -1802,6 +1816,8 @@ Email,Email,Lowercase and validate format`,
   /* =================== Chat =================== */
   function viewChat(id) {
     const chat = getChat(id);
+    if (!chat && ui.goneChats && ui.goneChats[id])
+      return viewNotFound('Agent no longer available', agentGoneText(ui.goneChats[id]) + ' This chat can’t continue.');
     if (!chat) return viewNotFound('Chat not found', 'It may have been deleted, or it was a temporary chat.');
     const right =
       '<button class="iconbtn" data-action="pin-chat" data-id="' +
@@ -2135,9 +2151,13 @@ Email,Email,Lowercase and validate format`,
           a.id +
           '"><div class="ac-top">' +
           avatar(a, 'lg') +
-          '<div class="ac-id"><h3 data-testid="agent-name">' +
+          '<div class="ac-id"><h3 data-testid="agent-name" title="' +
           esc(a.name) +
-          '</h3><p data-testid="agent-client">' +
+          '">' +
+          esc(a.name) +
+          '</h3><p data-testid="agent-client" title="' +
+          esc(a.client) +
+          '">' +
           esc(a.client) +
           '</p></div><button class="iconbtn sm" data-action="pin-agent" data-id="' +
           a.id +
@@ -4343,6 +4363,13 @@ Email,Email,Lowercase and validate format`,
       toast('Started a new chat');
       return;
     }
+    // Another tab or user may have deleted the chosen agent: check before answering.
+    const chosen = ui.homeAgent;
+    syncFromStorage();
+    if (ui.mode === 'agent' && chosen && !getAgent(chosen) && ui.goneAgents && ui.goneAgents[chosen]) {
+      agentGone(chosen, null);
+      return;
+    }
     if (ui.mode === 'agent' && !getAgent(ui.homeAgent)) {
       toast('Choose an agent first.', 'error');
       return;
@@ -4369,6 +4396,17 @@ Email,Email,Lowercase and validate format`,
     if (!text) return;
     if (ui.gen) {
       toast('Wait for the current answer to finish, or stop it.', 'error');
+      return;
+    }
+    // Another tab or user may have deleted this agent or chat: check before answering.
+    syncFromStorage();
+    if (chat.agentId && !getAgent(chat.agentId)) {
+      agentGone(chat.agentId, chat.id);
+      return;
+    }
+    if (!chat.temp && !getChat(chat.id)) {
+      toast('This chat was deleted in another tab.', 'error');
+      render();
       return;
     }
     if (text.length > MAX_MSG) {
@@ -9025,9 +9063,21 @@ Email,Email,Lowercase and validate format`,
     }
     return h + '</div></div>';
   }
+  // The agent was deleted somewhere else (another tab or another admin): say so and refresh the view.
+  function agentNoLongerExists() {
+    closeModal();
+    toast('This agent no longer exists. It was deleted elsewhere.', 'error');
+    const h = location.hash.slice(1);
+    if (route.name === 'agent' || (route.name === 'chat' && !getChat(route.id))) go(isAdmin() && h.indexOf('admin') === 0 ? h : 'agents');
+    else render();
+  }
   function deleteAgent(id) {
+    syncFromStorage();
     const a = getAgent(id);
-    if (!a) return;
+    if (!a) {
+      agentNoLongerExists();
+      return;
+    }
     if (!canDeleteAgent(a)) {
       toast('Only an admin or the agent’s owner can delete it.', 'error');
       return;
@@ -9046,6 +9096,12 @@ Email,Email,Lowercase and validate format`,
       'Delete agent',
       true,
       () => {
+        // It may have been deleted elsewhere while this box was open.
+        syncFromStorage();
+        if (!getAgent(id)) {
+          agentNoLongerExists();
+          return;
+        }
         if (ui.gen) {
           const gc = getChat(ui.gen.chatId);
           if (gc && gc.agentId === id) stopGen();
@@ -9148,6 +9204,8 @@ Email,Email,Lowercase and validate format`,
         '<p>Loading the company database…</p></div>';
       return;
     }
+    // Opening another page: pick up agents, documents and chats changed in another tab first.
+    if (!same && session) syncFromStorage();
     route = parseRoute();
     if (!session || !me()) {
       appEl.className = 'login-mode';
@@ -9951,17 +10009,23 @@ Email,Email,Lowercase and validate format`,
           body;
     } else if (tab === 'agents') {
       title = 'Agents';
-      body =
-        '<section class="card" style="padding:6px 12px"><div class="table-wrap"><table class="tbl" data-testid="adm-agent-table"><thead><tr><th>Agent</th><th>Client</th><th>Owner</th><th>Documents</th><th>Chats</th><th>Created</th><th></th></tr></thead><tbody>' +
+      // No agents: show only the empty state, not an empty table.
+      body = !state.agents.length
+        ? '<section class="card" style="padding:6px 12px"><div class="empty" data-testid="adm-agents-empty" style="margin:12px 0">No agents.</div></section>'
+        : '<section class="card" style="padding:6px 12px"><div class="table-wrap"><table class="tbl" data-testid="adm-agent-table"><thead><tr><th>Agent</th><th>Client</th><th>Owner</th><th>Documents</th><th>Chats</th><th>Created</th><th></th></tr></thead><tbody>' +
         state.agents
           .map((a) => {
             const o = state.users.find((x) => x.id === a.ownerId);
             return (
-              '<tr data-testid="adm-agent-row"><td class="name">' +
+              '<tr data-testid="adm-agent-row"><td class="name" title="' +
+              esc(a.name) +
+              '" data-testid="adm-agent-name">' +
               avatar(a, 'xs') +
               ' ' +
               esc(a.name) +
-              '</td><td>' +
+              '</td><td title="' +
+              esc(a.client) +
+              '">' +
               esc(a.client) +
               '</td><td data-testid="adm-agent-owner">' +
               esc(o ? o.name : 'Deleted user') +
@@ -9969,7 +10033,9 @@ Email,Email,Lowercase and validate format`,
               agentDocs(a.id).length +
               '</td><td>' +
               state.chats.filter((c) => c.agentId === a.id).length +
-              '</td><td>' +
+              '</td><td data-testid="adm-agent-created" title="' +
+              esc(a.createdAt ? fmtDay(a.createdAt) : '') +
+              '">' +
               fmtAgo(a.createdAt) +
               '</td><td><a class="btn sm ghost" href="#agent-' +
               a.id +
@@ -9979,9 +10045,7 @@ Email,Email,Lowercase and validate format`,
             );
           })
           .join('') +
-        '</tbody></table></div>' +
-        (state.agents.length ? '' : '<div class="empty">No agents.</div>') +
-        '</section>';
+        '</tbody></table></div></section>';
     } else if (tab === 'database') {
       title = 'ERP Data';
       body = viewAdminErpData();
@@ -11066,6 +11130,113 @@ Email,Email,Lowercase and validate format`,
     reportChatCount();
     return r;
   };
+
+  /* ---------- Keep open tabs in step ----------
+     Agents, documents and chats are kept in this browser's storage, which every tab shares.
+     When another tab changes them (for example an admin deletes an agent), read them again so this
+     tab never opens, answers as, or deletes an agent that no longer exists, and never writes the
+     deleted agent back. Returns true when something changed. */
+  function syncFromStorage() {
+    let raw;
+    try {
+      raw = localStorage.getItem(STORE);
+    } catch (e) {
+      return false;
+    }
+    if (!raw || raw === storeRaw) return false;
+    let s;
+    try {
+      s = JSON.parse(raw);
+    } catch (e) {
+      return false;
+    }
+    if (!s || s.v !== 2 || !Array.isArray(s.agents) || !Array.isArray(s.docs) || !Array.isArray(s.chats)) return false;
+    storeRaw = raw;
+    const ids = new Set(s.agents.map((a) => a.id));
+    ui.goneAgents = ui.goneAgents || {};
+    ui.goneChats = ui.goneChats || {};
+    state.agents.forEach((a) => {
+      if (!ids.has(a.id)) ui.goneAgents[a.id] = a.name;
+    });
+    // Chats whose agent was deleted: remember them, so opening one says why it's gone.
+    state.chats.forEach((c) => {
+      if (c.agentId && !ids.has(c.agentId)) ui.goneChats[c.id] = ui.goneAgents[c.agentId] || '';
+    });
+    // An answer being written for a deleted agent stops here. Nothing is saved, so the deletion stays.
+    const g = ui.gen;
+    const genChat = g && getChat(g.chatId);
+    if (g && genChat && genChat.agentId && !ids.has(genChat.agentId)) {
+      clearTimeout(g.timer);
+      clearInterval(g.timer);
+      if (g.ctl)
+        try {
+          g.ctl.abort();
+        } catch (e) {}
+      const msg = genChat.messages.find((m) => m.id === g.msgId);
+      if (msg) msg.status = 'stopped';
+      ui.gen = null;
+    }
+    const keep = (c) => !c.agentId || ids.has(c.agentId);
+    const chats = s.chats.filter((c) => !c.temp);
+    // Keep this tab's own answer in progress, and its temporary chats, which aren't stored.
+    const live = ui.gen && getChat(ui.gen.chatId);
+    if (live && !live.temp && keep(live)) {
+      const i = chats.findIndex((c) => c.id === live.id);
+      if (i >= 0) chats[i] = live;
+      else chats.push(live);
+    }
+    const cfg = ui.cfg;
+    state.agents = s.agents;
+    state.docs = s.docs;
+    state.chats = chats.concat(state.chats.filter((c) => c.temp && keep(c)));
+    if (Array.isArray(s.prompts)) state.prompts = s.prompts;
+    if (Array.isArray(s.schedules)) state.schedules = s.schedules;
+    if (s.checklists && typeof s.checklists === 'object') state.checklists = s.checklists;
+    resetUiRefs();
+    // Don't throw away an agent's settings being edited unless that agent is gone.
+    if (cfg && getAgent(cfg.id)) ui.cfg = cfg;
+    return true;
+  }
+  function agentGoneText(name) {
+    return (name ? '“' + name + '”' : 'This agent') + ' is no longer available. It was deleted by an admin.';
+  }
+  // Tell the user the agent they're using was deleted, and stop there.
+  function agentGone(agentId, chatId) {
+    ui.goneAgents = ui.goneAgents || {};
+    ui.goneChats = ui.goneChats || {};
+    const name = ui.goneAgents[agentId] || '';
+    if (chatId) ui.goneChats[chatId] = name;
+    toast(agentGoneText(name), 'error');
+    render();
+  }
+  window.addEventListener('storage', (e) => {
+    if (e.key !== STORE) return;
+    // Still loading or signed out: take the new data anyway, so a later save can't write old agents back.
+    if (!session || !dbReady) {
+      syncFromStorage();
+      return;
+    }
+    const wasChat = route.name === 'chat' ? getChat(route.id) : null;
+    const wasAgent = route.name === 'agent' ? route.id : null;
+    const homeAgent = route.name === 'new' && ui.mode === 'agent' ? ui.homeAgent : null;
+    if (!syncFromStorage()) return;
+    if (wasChat && wasChat.agentId && !getAgent(wasChat.agentId)) {
+      // This user's open chat belongs to an agent that was just deleted.
+      ui.modal = null;
+      agentGone(wasChat.agentId, wasChat.id);
+      return;
+    }
+    if (homeAgent && !getAgent(homeAgent)) {
+      agentGone(homeAgent, null);
+      return;
+    }
+    if (wasAgent && !getAgent(wasAgent)) ui.modal = null;
+    render();
+  });
+  // Coming back to a tab: make sure it shows what other tabs changed meanwhile.
+  window.addEventListener('focus', () => {
+    if (session && dbReady && syncFromStorage()) render();
+  });
   async function loadSnapshotSafely() {
     try {
       await loadSnapshot();
