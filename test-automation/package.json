@@ -25,7 +25,9 @@
     "test:dashboard:security": "playwright test tests/dashboard/security",
     "report:dashboard:security": "playwright show-report test-results/dashboard/security/report",
     "test:dashboard:ui": "playwright test tests/dashboard/ui",
-    "report:dashboard:ui": "playwright show-report test-results/dashboard/ui/report"
+    "report:dashboard:ui": "playwright show-report test-results/dashboard/ui/report",
+    "test:users": "playwright test tests/users",
+    "report:users": "playwright show-report test-results/users/all/report"
   },
   "keywords": [],
   "author": "",

@@ -34,6 +34,22 @@ const RESULT_FOLDERS: Record<string, string> = {
   'dashboard/ui': 'test-results/dashboard/ui',
   // Whole dashboard suite - keep after the sub-folders above (first match wins).
   'tests/dashboard': 'test-results/dashboard/all',
+  // Users page (admin console > Users): one folder per category, then the whole suite.
+  'users/access-navigation': 'test-results/users/access-navigation',
+  'users/user-list': 'test-results/users/user-list',
+  'users/search': 'test-results/users/search',
+  'users/filters': 'test-results/users/filters',
+  'users/add-user': 'test-results/users/add-user',
+  'users/edit-user': 'test-results/users/edit-user',
+  'users/suspend-activate': 'test-results/users/suspend-activate',
+  'users/reset-password': 'test-results/users/reset-password',
+  'users/delete-user': 'test-results/users/delete-user',
+  'users/admin-safeguards': 'test-results/users/admin-safeguards',
+  'users/audit-integration': 'test-results/users/audit-integration',
+  'users/security-api': 'test-results/users/security-api',
+  'users/ui-accessibility': 'test-results/users/ui-accessibility',
+  'users/performance': 'test-results/users/performance',
+  'tests/users': 'test-results/users/all',
 };
 if (process.env.RESULTS_DIR === undefined) {
   const cliArgs = process.argv.slice(2).map((arg) => arg.replace(/\\/g, '/'));

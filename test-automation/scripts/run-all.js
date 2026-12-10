@@ -3,6 +3,7 @@
  *   1. Login - admin        tests/login/admin-user   -> test-results/login/admin/
  *   2. Login - normal user  tests/login/normal-user  -> test-results/login/normal-user/
  *   3. Dashboard (all)      tests/dashboard          -> test-results/dashboard/all/  (+ screenshots per category)
+ *   4. Users (all)          tests/users              -> test-results/users/all/      (+ screenshots per category)
  * A suite with failures does not stop the next one. At the end it writes a combined summary:
  *   test-results/test-summary.md
  *
@@ -42,6 +43,12 @@ const SUITES = [
       'test-results/dashboard/security/screenshots',
       'test-results/dashboard/ui/screenshots',
     ],
+  },
+  {
+    name: 'Users (admin console > Users)',
+    tests: 'tests/users',
+    results: 'test-results/users/all',
+    screenshots: ['test-results/users/<category>/screenshots'],
   },
 ];
 

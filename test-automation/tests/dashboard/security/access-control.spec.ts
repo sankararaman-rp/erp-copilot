@@ -101,12 +101,21 @@ test.describe('Dashboard Security - Access Control & Sessions', () => {
       localStorage.setItem(key, JSON.stringify({ ...s, token: 'expired.invalid.token' }));
     }, STORAGE.session);
 
+    // The app may notice the ended session on its own and go to Sign in straight away -
+    // that is the expected outcome, so steps 2 and 3 run only while the dashboard is still shown.
+    const dashboardShown = () => adminDashboard.briefingButton.isVisible();
+
     // 2. Generate briefing
-    await adminDashboard.briefingButton.click();
-    if (await chat.composer.isVisible()) await chat.sendButton.click().catch(() => {});
+    if (await dashboardShown()) {
+      await adminDashboard.briefingButton.click({ timeout: 5_000 }).catch(() => {});
+      if (await chat.composer.isVisible()) await chat.sendButton.click({ timeout: 5_000 }).catch(() => {});
+    } else {
+      observe('The app went to Sign in as soon as the session ended, before Generate briefing could be clicked.');
+    }
     // 3. Back to the dashboard and click an Ask Copilot link (needs the server again).
     await page.goto(DASH_PATHS.dashboard);
-    if (await adminDashboard.signal('receivables').isVisible()) await adminDashboard.signal('receivables').click();
+    const receivables = adminDashboard.signal('receivables');
+    if (await receivables.isVisible()) await receivables.click({ timeout: 5_000 }).catch(() => {});
 
     await expect(
       loginPage.email.or(adminDashboard.toasts.getByText(DASH_TEXT.sessionExpired)).first(),
