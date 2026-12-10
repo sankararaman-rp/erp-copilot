@@ -9204,6 +9204,18 @@ Email,Email,Lowercase and validate format`,
         '<p>Loading the company database…</p></div>';
       return;
     }
+    if (bootError && session) {
+      // The server couldn't be reached at start-up. Stay signed in and offer to try again.
+      appEl.className = 'login-mode';
+      appEl.innerHTML =
+        '<div class="boot" data-testid="app-offline" role="alert">' +
+        logoSvg('') +
+        '<p><b>Can’t reach the server.</b> ' +
+        esc(bootError) +
+        ' You’re still signed in.</p><button class="btn primary" type="button" data-testid="btn-retry-connect">Try again</button></div>';
+      document.title = 'Can’t reach the server · ERP Consultant Copilot';
+      return;
+    }
     // Opening another page: pick up agents, documents and chats changed in another tab first.
     if (!same && session) syncFromStorage();
     route = parseRoute();
@@ -11278,9 +11290,30 @@ Email,Email,Lowercase and validate format`,
     if (await handleOAuthReturn()) {
       // OAuth callback processing sets either the enrolled account or an error state.
     } else if (session && session.token) {
-      try {
-        await afterAuth(await api('/api/auth/me'));
-      } catch (e) {
+      // Only a 401 or 403 means the session is over. A busy, restarting or unreachable server
+      // (429, 5xx, network error) must not sign the user out: wait and try again.
+      const waits = [1000, 2000, 3000, 5000, 8000, 10000, 10000, 10000, 10000];
+      let user = null;
+      for (let attempt = 0; session && session.token; attempt++) {
+        try {
+          user = await api('/api/auth/me');
+          break;
+        } catch (e) {
+          if (e.status === 401 || e.status === 403) break;
+          if (attempt >= waits.length) {
+            bootError = (e && e.message) || 'The server didn’t respond.';
+            break;
+          }
+          await new Promise((res) => setTimeout(res, waits[attempt]));
+        }
+      }
+      if (user) {
+        try {
+          await afterAuth(user);
+        } catch (e) {
+          // Signed in; a part of the start-up data failed and each page reports its own errors.
+        }
+      } else if (!bootError) {
         session = null;
         saveSession();
         state.users = [];
@@ -11290,6 +11323,11 @@ Email,Email,Lowercase and validate format`,
     render();
     loadCaps();
   }
+  // Set when the server couldn't be reached at start-up; the session is kept.
+  var bootError = '';
+  document.addEventListener('click', (e) => {
+    if (e.target.closest && e.target.closest('[data-testid="btn-retry-connect"]')) location.reload();
+  });
   async function handleOAuthReturn() {
     const params = new URLSearchParams(location.search);
     if (params.get('oauth') !== 'complete' && params.has('oauth_error')) {
