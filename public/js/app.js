@@ -25,7 +25,15 @@
     { id: 'amber', hex: '#ffbd59', label: 'Amber' },
     { id: 'rose', hex: '#ff7aa2', label: 'Rose' },
   ];
-  const ALLOWED_EXT = ['txt', 'csv', 'md', 'json'];
+  // Text files are stored as they are; PDF, Word and Excel files have their text extracted in the browser.
+  const TEXT_EXT = ['txt', 'csv', 'md', 'json'],
+    DOC_EXT = ['pdf', 'docx', 'xlsx'];
+  const ALLOWED_EXT = TEXT_EXT.concat(DOC_EXT);
+  const ACCEPT = ALLOWED_EXT.map((e) => '.' + e).join(',');
+  const EXT_LIST = '.txt, .csv, .md, .json, .pdf, .docx or .xlsx';
+  // Size limits: 1 MB for text files, 10 MB for PDF, Word and Excel files.
+  const MAX_DOC_FILE = 10 * 1024 * 1024;
+  const fmtLimit = (b) => Math.round(b / 1048576) + ' MB';
   const MAX_FILE = 1024 * 1024,
     MAX_MSG = 2000,
     MAX_DOCS = 25;
@@ -630,6 +638,26 @@ Email,Email,Lowercase and validate format`,
   let session = loadSession();
 
   const getAgent = (id) => state.agents.find((a) => a.id === id) || null;
+  // Pins belong to each user: state.pins[userId] is that user's list of pinned agent ids.
+  // A user who hasn't pinned anything yet sees the sample defaults (agents saved with pinned: true).
+  function pinList() {
+    const id = session && session.userId;
+    const own = id && state.pins && state.pins[id];
+    return Array.isArray(own) ? own : state.agents.filter((a) => a.pinned).map((a) => a.id);
+  }
+  function isPinned(a) {
+    return !!a && pinList().includes(a.id);
+  }
+  // Pins or unpins an agent for the signed-in user only. Returns true when it is now pinned.
+  function togglePin(a) {
+    const id = session && session.userId;
+    if (!a || !id) return false;
+    const on = !isPinned(a);
+    const list = pinList().filter((x) => x !== a.id && getAgent(x));
+    if (on) list.push(a.id);
+    state.pins = Object.assign({}, state.pins, { [id]: list });
+    return on;
+  }
   const getChat = (id) => state.chats.find((c) => c.id === id) || null;
   const getDoc = (id) => state.docs.find((d) => d.id === id) || null;
   const agentDocs = (id) => state.docs.filter((d) => d.agentId === id);
@@ -727,7 +755,7 @@ Email,Email,Lowercase and validate format`,
             score += 1;
           } else if (nameT.has(t)) score += 0.4;
         });
-        if (direct > 0) res.push({ doc: d, text: c, score, ci, order: di * 1000 + ci });
+        if (direct > 0) res.push({ doc: d, text: c, score, direct, ci, order: di * 1000 + ci });
       });
     });
     res.sort((a, b) => b.score - a.score || a.order - b.order);
@@ -989,9 +1017,32 @@ Email,Email,Lowercase and validate format`,
         excerpts: [],
       };
     const limit = agent ? (agent.tone === 'detailed' ? 5 : 3) : 4;
-    const { hits, qn } = search(docs, q);
-    const top = hits.slice(0, limit);
+    const found = search(docs, q);
+    const qn = found.qn;
+    // A passage counts only when it matches enough of the question: more than half of its terms, or at
+    // least two terms and 40%. One shared word ("item", "capital") is not an answer.
+    const hits = found.hits.filter((h) => h.direct / qn > 0.5 || (h.direct >= 2 && h.direct / qn >= 0.4));
+    let top = hits.slice(0, limit);
+    // The agent's instructions may ask to point out where subsidiaries differ: show one passage per subsidiary.
+    const split = agent && /subsidiar/i.test(agent.instructions || '') ? bySubsidiary(hits, top) : null;
+    if (split) top = split.top;
     if (!top.length) {
+      const other = agent && otherClientIn(q, agent);
+      if (other)
+        return {
+          kind: 'no-match',
+          text:
+            'I couldn’t find anything about ' +
+            other.client +
+            ' in ' +
+            who +
+            ' knowledge base. This agent only answers from ' +
+            agent.client +
+            '’s documents; ask the ' +
+            other.name +
+            ' instead.',
+          excerpts: [],
+        };
       if (agent && agent.kbOnly === false)
         return {
           kind: 'general',
@@ -1008,7 +1059,7 @@ Email,Email,Lowercase and validate format`,
       };
     }
     const g = grounding(top, qn);
-    const text =
+    let text =
       agent && agent.tone === 'detailed'
         ? 'I found ' +
           plural(top.length, 'relevant passage') +
@@ -1022,6 +1073,10 @@ Email,Email,Lowercase and validate format`,
         : agent
           ? 'Here’s what ' + who + ' knowledge base says:'
           : 'Across your agents’ knowledge bases, here’s what I found:';
+    if (split) text = split.note + '\n\n' + text;
+    // Instructions such as "Always answer in a table." put the matching rows in a table.
+    if (agent && /\b(in|as|using|with) (a |the )?tables?\b|\btabular\b|\btable format\b/i.test(agent.instructions || ''))
+      text += '\n\n' + hitsTable(top);
     return {
       kind: 'answer',
       text,
@@ -1029,6 +1084,72 @@ Email,Email,Lowercase and validate format`,
       grounding: g,
       followups: buildFollowups(chat, agent, top),
     };
+  }
+  // Groups the matching passages by the subsidiary (or nexus / entity / country) they apply to. When the
+  // best matches differ by subsidiary, returns one passage per subsidiary first and a note saying so.
+  function bySubsidiary(hits, top) {
+    const keyOf = (h) => {
+      const m = h.text.match(/(?:^|\|\s*)(Subsidiary|Nexus|Entity|Country|Region)\s*:\s*([^|\n]+)/i);
+      const v = m && m[2].trim();
+      return v && !/^(all|—|-|n\/a)$/i.test(v) ? { col: m[1], val: v } : null;
+    };
+    if (!top.length) return null;
+    const best = top[0].score;
+    const groups = new Map();
+    let col = '';
+    hits.forEach((h) => {
+      const k = h.score >= best * 0.8 && keyOf(h);
+      if (!k) return;
+      col = col || k.col;
+      if (!groups.has(k.val)) groups.set(k.val, h);
+    });
+    if (groups.size < 2) return null;
+    const firsts = [...groups.values()];
+    const rest = top.filter((h) => firsts.indexOf(h) < 0);
+    const vals = [...groups.keys()];
+    return {
+      top: firsts.concat(rest).slice(0, Math.max(top.length, firsts.length)),
+      note:
+        'This differs by ' +
+        (/subsidiar/i.test(col) ? 'subsidiary' : 'subsidiary (' + col.toLowerCase() + ')') +
+        ': ' +
+        vals.slice(0, -1).map((v) => '**' + v + '**').join(', ') +
+        ' and **' +
+        vals[vals.length - 1] +
+        '** each have their own entry below.',
+    };
+  }
+  // Another client's agent named in the question (e.g. "Globex" asked of the Acme agent), if any.
+  function otherClientIn(q, agent) {
+    const qt = new Set(terms(q));
+    const mine = new Set(terms(agent.name + ' ' + agent.client));
+    return (
+      state.agents.find(
+        (o) =>
+          o.id !== agent.id &&
+          terms(o.client).concat(terms(o.name).slice(0, 1)).some((t) => t.length > 2 && qt.has(t) && !mine.has(t)),
+      ) || null
+    );
+  }
+  // The matching passages as a Markdown table. Rows from one CSV document keep its columns.
+  function hitsTable(top) {
+    const cell = (s) => String(s == null ? '' : s).replace(/\|/g, '/').replace(/\s+/g, ' ').trim() || '—';
+    const sameCsv = top.length && top.every((h) => h.doc === top[0].doc && h.doc.type === 'csv');
+    if (sameCsv) {
+      const head = csvRows(top[0].doc).head;
+      const rows = top.map((h) => {
+        const vals = {};
+        h.text.split(' | ').forEach((p) => {
+          const i = p.indexOf(': ');
+          if (i > 0) vals[p.slice(0, i)] = p.slice(i + 2);
+        });
+        return '| ' + head.map((c) => cell(vals[c])).join(' | ') + ' |';
+      });
+      return '| ' + head.map(cell).join(' | ') + ' |\n|' + head.map(() => '---').join('|') + '|\n' + rows.join('\n');
+    }
+    return (
+      '| Source | Details |\n|---|---|\n' + top.map((h) => '| ' + cell(h.doc.name) + ' | ' + cell(h.text) + ' |').join('\n')
+    );
   }
   function runCommand(chat, text) {
     const agent = getAgent(chat.agentId);
@@ -1166,7 +1287,7 @@ Email,Email,Lowercase and validate format`,
       capsOn: false,
     },
     mode: 'agent',
-    homeAgent: (state.agents.find((a) => a.pinned) || state.agents[0] || {}).id || null,
+    homeAgent: (state.agents.find((a) => isPinned(a)) || state.agents[0] || {}).id || null,
     model: 'local',
     effort: state.settings.effort,
     temp: false,
@@ -1470,14 +1591,32 @@ Email,Email,Lowercase and validate format`,
       '</button></div>'
     );
   }
-  function viewNotFound(t, p) {
+  // back: optional [hash, label] for a link back to the list the item came from, e.g. ['agents', 'Back to Agents'].
+  function viewNotFound(t, p, back) {
     return (
       topbar('') +
       '<div class="page"><div class="page-inner"><div class="empty" data-testid="page-not-found"><h2 data-testid="page-title">' +
       esc(t) +
       '</h2><p>' +
       esc(p) +
-      '</p><a class="btn primary" href="#new" data-testid="btn-go-home">Start a new chat</a></div></div></div>'
+      '</p><div class="row-center" style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">' +
+      (back
+        ? '<a class="btn primary" href="#' + back[0] + '" data-testid="btn-back-' + back[0] + '">' + esc(back[1]) + '</a><a class="btn" href="#new" data-testid="btn-go-home">Start a new chat</a>'
+        : '<a class="btn primary" href="#new" data-testid="btn-go-home">Start a new chat</a>') +
+      '</div></div></div></div>'
+    );
+  }
+  // 403: the item exists but this user may not open it. Nothing about it is shown.
+  function viewDenied(t, p, back) {
+    return (
+      topbar('') +
+      '<div class="page"><div class="page-inner"><div class="empty" data-testid="page-access-denied"><h2 data-testid="page-title">' +
+      esc(t) +
+      '</h2><p>' +
+      esc(p) +
+      '</p>' +
+      (back ? '<a class="btn primary" href="#' + back[0] + '" data-testid="btn-back-' + back[0] + '">' + esc(back[1]) + '</a>' : '') +
+      '</div></div></div>'
     );
   }
 
@@ -1533,7 +1672,7 @@ Email,Email,Lowercase and validate format`,
       '</span>' +
       (extra || '') +
       '</a>';
-    const pinnedAgents = state.agents.filter((a) => a.pinned);
+    const pinnedAgents = state.agents.filter((a) => isPinned(a));
     const pinnedChats = myChats()
       .filter((c) => c.pinned)
       .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -1594,9 +1733,10 @@ Email,Email,Lowercase and validate format`,
             ? pinnedAgents
                 .map(
                   (a) =>
-                    '<div class="chat-link" data-testid="pinned-agent"><a href="#agent-' +
-                    a.id +
-                    '">' +
+                    '<div class="chat-link" data-testid="pinned-agent">' +
+                    (canViewAgent(a)
+                      ? '<a href="#agent-' + a.id + '">'
+                      : '<a href="#new" data-action="start-agent-chat" data-id="' + a.id + '">') +
                     avatar(a, 'xs') +
                     '<span class="t">' +
                     esc(a.name) +
@@ -1805,7 +1945,7 @@ Email,Email,Lowercase and validate format`,
       '/' +
       MAX_MSG +
       '</span></div>' +
-      '<input type="file" id="composer-file" class="visually-hidden" multiple accept=".txt,.csv,.md,.json" data-testid="input-composer-file" tabindex="-1"></div>'
+      '<input type="file" id="composer-file" class="visually-hidden" multiple accept=".txt,.csv,.md,.json,.pdf,.docx,.xlsx" data-testid="input-composer-file" tabindex="-1"></div>'
     );
   }
   function autosize(ta) {
@@ -2162,9 +2302,9 @@ Email,Email,Lowercase and validate format`,
           '</p></div><button class="iconbtn sm" data-action="pin-agent" data-id="' +
           a.id +
           '" aria-pressed="' +
-          !!a.pinned +
+          isPinned(a) +
           '" data-testid="btn-pin-agent" aria-label="' +
-          (a.pinned ? 'Unpin agent' : 'Pin agent') +
+          (isPinned(a) ? 'Unpin agent' : 'Pin agent') +
           '">' +
           icon('star') +
           '</button></div>' +
@@ -2188,11 +2328,14 @@ Email,Email,Lowercase and validate format`,
           a.id +
           '" data-testid="btn-chat-agent">' +
           icon('arrow', 'sm') +
-          'Chat</button><a class="btn sm" href="#agent-' +
-          a.id +
-          '" data-testid="btn-manage-agent">Manage</a><button class="btn sm ghost" data-action="duplicate-agent" data-id="' +
-          a.id +
-          '" data-testid="btn-duplicate-agent">Duplicate</button>' +
+          'Chat</button>' +
+          (canViewAgent(a)
+            ? '<a class="btn sm" href="#agent-' +
+              a.id +
+              '" data-testid="btn-manage-agent">Manage</a><button class="btn sm ghost" data-action="duplicate-agent" data-id="' +
+              a.id +
+              '" data-testid="btn-duplicate-agent">Duplicate</button>'
+            : '') +
           (canDeleteAgent(a)
             ? '<button class="btn sm ghost danger-text" data-action="delete-agent" data-id="' +
               a.id +
@@ -2543,7 +2686,7 @@ Email,Email,Lowercase and validate format`,
         startersFields(v, e, 'b') +
         '<span class="lbl">Documents <span class="opt">(optional)</span></span><label class="dropzone" for="builder-file" id="builder-drop" data-drop="builder" data-testid="builder-dropzone">' +
         icon('upload', 'lg') +
-        '<strong>Drop files here or click to browse</strong><small>.txt, .csv, .md or .json · up to 1 MB each</small></label><input type="file" id="builder-file" class="visually-hidden" multiple accept=".txt,.csv,.md,.json" data-testid="input-builder-file">' +
+        '<strong>Drop files here or click to browse</strong><small>.txt, .csv, .md, .json up to 1 MB · .pdf, .docx, .xlsx up to 10 MB</small></label><input type="file" id="builder-file" class="visually-hidden" multiple accept=".txt,.csv,.md,.json,.pdf,.docx,.xlsx" data-testid="input-builder-file">' +
         '<div class="queue" data-testid="builder-queue">' +
         b.files
           .map(
@@ -2623,7 +2766,9 @@ Email,Email,Lowercase and validate format`,
   }
 
   /* Agent detail */
-  function agentAnalytics(a) {
+  // Analytics for an agent. `range` = { from, to } (local midnights, inclusive) limits every figure to
+  // that period and sets the chart buckets; without it, everything counts and the chart shows 7 days.
+  function agentAnalytics(a, range) {
     const qs = [];
     state.chats
       .filter((c) => c.agentId === a.id)
@@ -2642,17 +2787,15 @@ Email,Email,Lowercase and validate format`,
           }
         }),
       );
-    const days = [];
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date();
-      d.setHours(0, 0, 0, 0);
-      d.setDate(d.getDate() - i);
-      const s = d.getTime();
-      days.push({
-        label: d.toLocaleDateString(undefined, { weekday: 'short' }),
-        n: qs.filter((x) => x.ts >= s && x.ts < s + DAY).length,
-      });
+    if (range) {
+      const end = addDays(range.to, 1);
+      for (let i = qs.length - 1; i >= 0; i--) if (qs[i].ts < range.from || qs[i].ts >= end) qs.splice(i, 1);
     }
+    const days = chartBuckets(range || { from: addDays(dayStart(now()), -6), to: dayStart(now()) }).map((b) => ({
+      label: b.label,
+      title: b.title,
+      n: qs.filter((x) => x.ts >= b.from && x.ts < b.to).length,
+    }));
     const up = qs.filter((x) => x.feedback === 'up').length,
       down = qs.filter((x) => x.feedback === 'down').length;
     const cites = {};
@@ -2674,9 +2817,168 @@ Email,Email,Lowercase and validate format`,
         .slice(0, 5),
     };
   }
+  /* Analytics period filter: Last 7 / 30 / 90 days, All time, or a custom From-To range. */
+  function dayStart(t) {
+    const d = new Date(t);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  }
+  function addDays(t, n) {
+    const d = new Date(t);
+    d.setDate(d.getDate() + n);
+    return d.getTime();
+  }
+  const ymd = (t) => {
+    const d = new Date(t);
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  };
+  function parseYmd(s) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ''));
+    if (!m) return NaN;
+    const d = new Date(+m[1], +m[2] - 1, +m[3]);
+    return d.getMonth() === +m[2] - 1 ? d.getTime() : NaN;
+  }
+  // Chart buckets for a range: one per day up to 31 days, then one per week, then one per month.
+  function chartBuckets(r) {
+    const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const end = addDays(r.to, 1);
+    let n = 0;
+    for (let t = r.from; t < end && n < 4000; t = addDays(t, 1)) n++;
+    const out = [];
+    const short = (t) => new Date(t).getDate() + ' ' + MON[new Date(t).getMonth()];
+    if (n <= 31) {
+      for (let t = r.from; t < end; t = addDays(t, 1))
+        out.push({
+          from: t,
+          to: addDays(t, 1),
+          label: n <= 7 ? new Date(t).toLocaleDateString(undefined, { weekday: 'short' }) : short(t),
+          title: fmtDay(t),
+        });
+    } else if (n <= 26 * 7) {
+      for (let t = r.from; t < end; t = addDays(t, 7)) {
+        const to = Math.min(addDays(t, 7), end);
+        out.push({ from: t, to, label: short(t), title: 'Week of ' + fmtDay(t) });
+      }
+    } else {
+      let d = new Date(r.from);
+      d = new Date(d.getFullYear(), d.getMonth(), 1);
+      while (d.getTime() < end) {
+        const next = new Date(d.getFullYear(), d.getMonth() + 1, 1);
+        out.push({
+          from: Math.max(d.getTime(), r.from),
+          to: Math.min(next.getTime(), end),
+          label: MON[d.getMonth()] + ' ' + String(d.getFullYear()).slice(2),
+          title: MON[d.getMonth()] + ' ' + d.getFullYear(),
+        });
+        d = next;
+      }
+    }
+    return out;
+  }
+  const AN_PERIODS = [
+    ['7', 'Last 7 days'],
+    ['30', 'Last 30 days'],
+    ['90', 'Last 90 days'],
+    ['all', 'All time'],
+    ['custom', 'Custom range'],
+  ];
+  // The period chosen on the Analytics tab, as dates. Invalid custom dates keep the last valid range.
+  function analyticsRange(a) {
+    const A = (ui.an = ui.an || { period: '7', from: '', to: '', err: '', valid: null });
+    const today = dayStart(now());
+    let range;
+    if (A.period === 'custom') {
+      range = A.valid || { from: addDays(today, -6), to: today };
+    } else if (A.period === 'all') {
+      let first = today;
+      state.chats.forEach((c) => {
+        if (c.agentId === a.id) c.messages.forEach((m) => (first = Math.min(first, dayStart(m.ts || today))));
+      });
+      range = { from: first, to: today };
+    } else range = { from: addDays(today, -((+A.period || 7) - 1)), to: today };
+    const label = (AN_PERIODS.find((p) => p[0] === A.period) || AN_PERIODS[0])[1];
+    return {
+      range,
+      title: A.period === 'custom' ? fmtDay(range.from) + ' – ' + fmtDay(range.to) : label,
+      from: A.period === 'custom' ? A.from : ymd(range.from),
+      to: A.period === 'custom' ? A.to : ymd(range.to),
+      err: A.err,
+    };
+  }
+  function analyticsFilter(R) {
+    const A = ui.an;
+    const today = ymd(now());
+    return (
+      '<div class="an-range" data-testid="an-range"><div class="an-field"><label class="lbl" for="an-period">Period</label><select class="inp" id="an-period" data-testid="an-period">' +
+      AN_PERIODS.map((p) => '<option value="' + p[0] + '"' + (A.period === p[0] ? ' selected' : '') + '>' + p[1] + '</option>').join('') +
+      '</select></div><div class="an-field"><label class="lbl" for="an-from">From</label><input class="inp' +
+      (R.err ? ' invalid' : '') +
+      '" type="date" id="an-from" data-testid="an-from" value="' +
+      esc(R.from) +
+      '" max="' +
+      esc(R.to && R.to < today ? R.to : today) +
+      '"' +
+      (R.err ? ' aria-invalid="true" aria-describedby="an-range-error"' : '') +
+      '></div><div class="an-field"><label class="lbl" for="an-to">To</label><input class="inp' +
+      (R.err ? ' invalid' : '') +
+      '" type="date" id="an-to" data-testid="an-to" value="' +
+      esc(R.to) +
+      '" min="' +
+      esc(R.from || '') +
+      '" max="' +
+      today +
+      '"' +
+      (R.err ? ' aria-invalid="true" aria-describedby="an-range-error"' : '') +
+      '></div>' +
+      (R.err ? '<div class="err" id="an-range-error" role="alert" data-testid="an-range-error">' + esc(R.err) + '</div>' : '') +
+      '</div>'
+    );
+  }
+  document.addEventListener('change', (e) => {
+    const t = e.target;
+    if (!t || !/^an-(period|from|to)$/.test(t.id) || route.name !== 'agent') return;
+    const a = getAgent(route.id);
+    if (!a) return;
+    const shown = analyticsRange(a);
+    const A = ui.an;
+    if (t.id === 'an-period') {
+      A.period = t.value;
+      A.err = '';
+      if (A.period === 'custom') {
+        A.from = shown.from;
+        A.to = shown.to;
+        A.valid = shown.range;
+      }
+    } else {
+      if (A.period !== 'custom') {
+        A.from = shown.from;
+        A.to = shown.to;
+        A.valid = shown.range;
+        A.period = 'custom';
+      }
+      A[t.id === 'an-from' ? 'from' : 'to'] = t.value;
+      const f = parseYmd(A.from),
+        to = parseYmd(A.to);
+      if (isNaN(f) || isNaN(to)) A.err = 'Enter both dates.';
+      else if (f > to) A.err = 'The From date must be on or before the To date.';
+      else if (to > dayStart(now())) A.err = 'The To date can’t be after today.';
+      else {
+        A.err = '';
+        A.valid = { from: f, to };
+      }
+    }
+    render();
+  });
   function viewAgent(r) {
     const a = getAgent(r.id);
-    if (!a) return viewNotFound('Agent not found', 'It may have been deleted.');
+    if (!a) return viewNotFound('Agent not found', 'It may have been deleted.', ['agents', 'Back to Agents']);
+    // Every tab (Overview, Knowledge, Configuration, Analytics) shows the agent's data: owner or admin only.
+    if (!canViewAgent(a))
+      return viewDenied(
+        'You don’t have access to this agent',
+        'Only the agent’s owner or an admin can open it. You can still chat with it from the Agents list.',
+        ['agents', 'Back to Agents'],
+      );
     const docs = agentDocs(a.id);
     const tab = r.tab;
     const tabs = [
@@ -2688,24 +2990,26 @@ Email,Email,Lowercase and validate format`,
     let content = '';
     if (tab === 'overview') {
       const an = agentAnalytics(a);
-      const chats = myChats()
-        .filter((c) => c.agentId === a.id)
-        .sort((x, y) => y.updatedAt - x.updatedAt)
-        .slice(0, 5);
+      const own = myChats().filter((c) => c.agentId === a.id);
+      const mine = own.length,
+        allChats = state.chats.filter((c) => c.agentId === a.id).length;
+      const chats = own.sort((x, y) => y.updatedAt - x.updatedAt).slice(0, 5);
       content =
         '<div class="stats" data-testid="agent-stats"><div class="stat"><b data-testid="stat-docs">' +
         docs.length +
         '</b><span>Documents</span></div><div class="stat"><b data-testid="stat-passages">' +
         docs.reduce((s, d) => s + chunkDoc(d).length, 0) +
         '</b><span>Searchable passages</span></div><div class="stat"><b data-testid="stat-chats">' +
-        state.chats.filter((c) => c.agentId === a.id).length +
+        allChats +
         '</b><span>Chats</span></div><div class="stat"><b data-testid="stat-questions">' +
         an.qs.length +
         '</b><span>Questions answered</span></div><div class="stat"><b data-testid="stat-helpful">' +
         (an.helpful == null ? '–' : an.helpful + '%') +
         '</b><span>Rated helpful</span></div></div>' +
         '<div class="two"><div class="stack"><section class="card"><h2>Instructions</h2><p style="white-space:pre-wrap;margin-top:10px;color:var(--muted)" data-testid="agent-instructions">' +
-        esc(a.instructions) +
+        ((a.instructions || '').trim()
+          ? esc(a.instructions)
+          : '<span class="muted" data-testid="agent-instructions-empty">No instructions set. Add them in Configuration.</span>') +
         '</p></section><section class="card"><h2>Conversation starters</h2><div class="followups" style="margin-top:12px" data-testid="agent-starters">' +
         ((a.starters || []).length
           ? a.starters
@@ -2722,7 +3026,15 @@ Email,Email,Lowercase and validate format`,
               .join('')
           : '<span class="muted">No starters yet. Add them in Configuration.</span>') +
         '</div></section></div>' +
-        '<section class="card"><h2>Recent chats</h2><div class="list-rows" style="margin-top:8px" data-testid="agent-recent-chats">' +
+        '<section class="card"><h2>Your recent chats</h2><div class="list-rows" style="margin-top:8px" data-testid="agent-recent-chats">' +
+        // The Chats card counts every user's chats; this list shows only the signed-in user's own.
+        (allChats > mine
+          ? '<p class="muted" data-testid="agent-recent-note" style="font-size:.84rem;margin:0 0 6px">Only your chats are listed here (' +
+            mine +
+            ' of ' +
+            plural(allChats, 'chat') +
+            '). Other users’ chats are private to them.</p>'
+          : '') +
         (chats.length
           ? chats
               .map(
@@ -2736,7 +3048,7 @@ Email,Email,Lowercase and validate format`,
                   '</span></div>',
               )
               .join('')
-          : '<div class="muted">No chats yet.</div>') +
+          : '<div class="muted">' + (allChats ? 'You have no chats with this agent yet.' : 'No chats yet.') + '</div>') +
         '</div></section></div>';
     } else if (tab === 'knowledge') content = knowledgePanel(a.id);
     else if (tab === 'config') {
@@ -2760,9 +3072,11 @@ Email,Email,Lowercase and validate format`,
         a.id +
         '" data-testid="btn-delete-agent-config">Delete agent</button></section></div></div>';
     } else {
-      const an = agentAnalytics(a);
+      const R = analyticsRange(a);
+      const an = agentAnalytics(a, R.range);
       const max = Math.max(1, ...an.days.map((d) => d.n));
       content =
+        analyticsFilter(R) +
         '<div class="stats"><div class="stat"><b data-testid="an-total">' +
         an.qs.length +
         '</b><span>Questions</span></div><div class="stat"><b data-testid="an-answered">' +
@@ -2774,11 +3088,17 @@ Email,Email,Lowercase and validate format`,
         ' / ' +
         an.down +
         '</b><span>Helpful / not helpful</span></div></div>' +
-        '<div class="two"><section class="card"><h2>Questions in the last 7 days</h2><div class="bars" data-testid="an-chart">' +
+        '<div class="two"><section class="card"><h2>Questions: <span data-testid="an-period-title">' +
+        esc(R.title) +
+        '</span></h2><div class="bars' +
+        (an.days.length > 14 ? ' many' : '') +
+        '" data-testid="an-chart">' +
         an.days
           .map(
             (d) =>
-              '<div class="bar-col" data-testid="an-bar"><b>' +
+              '<div class="bar-col" data-testid="an-bar" title="' +
+              esc(d.title + ': ' + plural(d.n, 'question')) +
+              '"><b>' +
               d.n +
               '</b><i style="height:' +
               Math.round((d.n / max) * 100) +
@@ -2831,10 +3151,10 @@ Email,Email,Lowercase and validate format`,
       '</p></div><button class="btn" data-action="pin-agent" data-id="' +
       a.id +
       '" aria-pressed="' +
-      !!a.pinned +
+      isPinned(a) +
       '" data-testid="btn-pin-agent-detail">' +
       icon('star', 'sm') +
-      (a.pinned ? 'Pinned' : 'Pin') +
+      (isPinned(a) ? 'Pinned' : 'Pin') +
       '</button><button class="btn primary" data-action="start-agent-chat" data-id="' +
       a.id +
       '" data-testid="btn-start-chat">' +
@@ -2863,6 +3183,28 @@ Email,Email,Lowercase and validate format`,
   }
 
   /* =================== Knowledge =================== */
+  // Status of a document: Indexed (searchable), No text found (e.g. a scanned PDF) or Failed (with the reason).
+  function docStatusCell(d) {
+    const st = docStatusOf(d);
+    const label = st === 'failed' ? 'Failed' : st === 'empty' ? 'No text found' : 'Indexed';
+    const why =
+      st === 'failed'
+        ? 'Couldn’t index this file: ' + (d.error || 'it couldn’t be read') + '.'
+        : st === 'empty'
+          ? 'No text could be extracted, so the agent can’t answer from it.'
+          : 'Indexed: the agent answers from this document.';
+    return (
+      '<td data-testid="doc-status"><span class="pill doc-status st-' +
+      st +
+      '" title="' +
+      esc(why) +
+      '">' +
+      label +
+      '</span>' +
+      (st === 'failed' ? '<div class="muted doc-status-why">' + esc(d.error || '') + '</div>' : '') +
+      '</td>'
+    );
+  }
   function docTable(docs, opts) {
     if (!docs.length)
       return (
@@ -2885,7 +3227,7 @@ Email,Email,Lowercase and validate format`,
         : '') +
       '<th>Name</th>' +
       (opts.showAgent ? '<th>Agent</th>' : '') +
-      '<th>Type</th><th>Size</th><th>Passages</th><th>Added</th><th><span class="visually-hidden">Actions</span></th></tr></thead><tbody>' +
+      '<th>Type</th><th>Status</th><th>Size</th><th>Passages</th><th>Added</th><th><span class="visually-hidden">Actions</span></th></tr></thead><tbody>' +
       docs
         .map((d) => {
           const a = getAgent(d.agentId);
@@ -2910,7 +3252,9 @@ Email,Email,Lowercase and validate format`,
               : '') +
             '<td><span class="type-tag" data-testid="doc-type">' +
             esc(d.type.toUpperCase()) +
-            '</span></td><td data-testid="doc-size">' +
+            '</span></td>' +
+            docStatusCell(d) +
+            '<td data-testid="doc-size">' +
             fmtSize(d.size) +
             '</td><td data-testid="doc-chunks">' +
             chunkDoc(d).length +
@@ -2931,6 +3275,11 @@ Email,Email,Lowercase and validate format`,
     );
   }
   function uploadCard(agentId, dropId) {
+    if (!agentId) {
+      // Only agents this user owns (or every agent, for an admin) can receive uploads.
+      const own = state.agents.filter((a) => canViewAgent(a));
+      if (!own.some((a) => a.id === ui.kb.uploadAgent)) ui.kb.uploadAgent = (own[0] || {}).id || '';
+    }
     if (!canUpload())
       return '<section class="card"><h2>Upload documents</h2><p class="card-sub" data-testid="uploads-disabled">Your admin has turned off document uploads.</p></section>';
     return (
@@ -2939,6 +3288,7 @@ Email,Email,Lowercase and validate format`,
         ? ''
         : '<label class="lbl" for="kb-upload-agent">Upload to agent</label><select class="inp" id="kb-upload-agent" data-testid="select-upload-agent">' +
           state.agents
+            .filter((a) => canViewAgent(a))
             .map(
               (a) =>
                 '<option value="' +
@@ -2957,13 +3307,15 @@ Email,Email,Lowercase and validate format`,
       (agentId || 'global') +
       '" data-testid="dropzone">' +
       icon('upload', 'lg') +
-      '<strong>Drop files here or click to browse</strong><small>.txt, .csv, .md or .json · up to 1 MB each · ' +
+      '<strong>Drop files here or click to browse</strong><small>.txt, .csv, .md, .json up to 1 MB · .pdf, .docx, .xlsx up to 10 MB · ' +
       MAX_DOCS +
-      ' per agent</small></label><input type="file" id="' +
+      ' per agent</small></label>' +
+      uploadProgressHtml() +
+      '<input type="file" id="' +
       dropId +
       '-file" data-agent="' +
       (agentId || '') +
-      '" class="visually-hidden kb-file" multiple accept=".txt,.csv,.md,.json" data-testid="input-file"></section>'
+      '" class="visually-hidden kb-file" multiple accept=".txt,.csv,.md,.json,.pdf,.docx,.xlsx" data-testid="input-file"></section>'
     );
   }
   function pasteCard(agentId) {
@@ -3887,7 +4239,9 @@ Email,Email,Lowercase and validate format`,
         mHead(m.title) +
         '<div class="modal-body pad"><p data-testid="modal-message">' +
         esc(m.message) +
-        '</p></div><div class="modal-foot"><button class="btn" data-action="close-modal" data-testid="btn-cancel">Cancel</button><button class="btn ' +
+        '</p></div><div class="modal-foot"><button class="btn" data-action="close-modal" data-testid="btn-cancel">' +
+        esc(m.cancelLabel || 'Cancel') +
+        '</button><button class="btn ' +
         (m.danger ? 'danger' : 'primary') +
         '" data-action="confirm-modal" data-testid="btn-confirm">' +
         esc(m.confirmLabel) +
@@ -3920,6 +4274,11 @@ Email,Email,Lowercase and validate format`,
         ' · ' +
         plural(chunkDoc(d).length, 'passage') +
         '</p>' +
+        (docStatusOf(d) === 'failed'
+          ? '<div class="note" data-testid="doc-failed-note">Couldn’t index this file: ' + esc(d.error || 'it couldn’t be read') + '. Delete it and upload a working copy.</div>'
+          : docStatusOf(d) === 'empty'
+            ? '<div class="note" data-testid="doc-empty-note">No text could be extracted from this file (it may be a scanned image), so the agent can’t answer from it.</div>'
+            : '') +
         (m.summary
           ? '<div class="summary-box" data-testid="doc-summary"><div class="md">' + md(m.summary) + '</div></div>'
           : '') +
@@ -4204,7 +4563,19 @@ Email,Email,Lowercase and validate format`,
       .filter((a) => has(a.name) || has(a.client))
       .slice(0, 6)
       .forEach((a) =>
-        items.push({ group: 'Agents', label: a.name, sub: a.client, avatar: a, run: () => go('agent-' + a.id) }),
+        items.push({
+          group: 'Agents',
+          label: a.name,
+          sub: a.client,
+          avatar: a,
+          // Agents this user can't manage open as a chat instead of their (owner-only) page.
+          run: () => {
+            if (canViewAgent(a)) return go('agent-' + a.id);
+            ui.mode = 'agent';
+            ui.homeAgent = a.id;
+            go('new');
+          },
+        }),
       );
     const chats = myChats()
       .slice()
@@ -4614,7 +4985,7 @@ Email,Email,Lowercase and validate format`,
   /* =================== Data actions =================== */
   function resetUiRefs() {
     if (!getAgent(ui.homeAgent))
-      ui.homeAgent = (state.agents.find((a) => a.pinned) || state.agents[0] || {}).id || null;
+      ui.homeAgent = (state.agents.find((a) => isPinned(a)) || state.agents[0] || {}).id || null;
     if (!getAgent(ui.tools.agent)) {
       ui.tools.agent = (state.agents[0] || {}).id || '';
       ui.tools.mapResult = ui.tools.batchResult = ui.tools.health = ui.tools.summary = null;
@@ -4720,6 +5091,10 @@ Email,Email,Lowercase and validate format`,
   function duplicateAgent(id) {
     const a = getAgent(id);
     if (!a) return;
+    if (!canViewAgent(a)) {
+      toast('Only the agent’s owner or an admin can change this agent.', 'error');
+      return;
+    }
     let name = 'Copy of ' + a.name,
       n = 2;
     while (state.agents.some((x) => x.name.toLowerCase() === name.toLowerCase()))
@@ -4772,17 +5147,523 @@ Email,Email,Lowercase and validate format`,
       },
     );
   }
+  /* ---------- Reading uploaded files ----------
+     Text files (.txt, .csv, .md, .json) are read as they are. PDF, Word (.docx) and Excel (.xlsx) files
+     are read in the browser: their text is extracted and indexed like any other document.
+     A file that can't be read is still listed, with the status Failed and the reason. */
+  function fileErr(msg) {
+    const e = new Error(msg);
+    e.userMessage = msg;
+    return e;
+  }
+  // Inflates zlib ('deflate') or raw DEFLATE data with the browser's own decompressor.
+  async function inflate(bytes, raw) {
+    if (typeof DecompressionStream !== 'function') throw fileErr('can’t be read in this browser');
+    const reader = new Blob([bytes])
+      .stream()
+      .pipeThrough(new DecompressionStream(raw ? 'deflate-raw' : 'deflate'))
+      .getReader();
+    const parts = [];
+    let n = 0;
+    try {
+      for (;;) {
+        const r = await reader.read();
+        if (r.done) break;
+        parts.push(r.value);
+        n += r.value.length;
+      }
+    } catch (e) {
+      // Some PDFs have extra bytes after the compressed data: keep what was decoded.
+      if (!n) throw e;
+    }
+    const out = new Uint8Array(n);
+    let o = 0;
+    parts.forEach((p) => {
+      out.set(p, o);
+      o += p.length;
+    });
+    return out;
+  }
+  const utf8 = (bytes) => new TextDecoder('utf-8').decode(bytes);
+  function latin1(bytes) {
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+    return s;
+  }
+  function xmlText(s) {
+    return String(s).replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (m, e) => {
+      if (e[0] !== '#') return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[e.toLowerCase()];
+      try {
+        return String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : +e.slice(1));
+      } catch (x) {
+        return '';
+      }
+    });
+  }
+  // Reads the files `want(name)` asks for from a ZIP archive (.docx and .xlsx files are ZIP archives).
+  async function unzip(bytes, want) {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let eocd = -1;
+    for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--)
+      if (dv.getUint32(i, true) === 0x06054b50) {
+        eocd = i;
+        break;
+      }
+    if (eocd < 0) throw fileErr('bad zip');
+    const count = dv.getUint16(eocd + 10, true);
+    let p = dv.getUint32(eocd + 16, true);
+    const out = {};
+    for (let k = 0; k < count; k++) {
+      if (dv.getUint32(p, true) !== 0x02014b50) throw fileErr('bad zip');
+      const method = dv.getUint16(p + 10, true),
+        csize = dv.getUint32(p + 20, true),
+        nlen = dv.getUint16(p + 28, true),
+        elen = dv.getUint16(p + 30, true),
+        clen = dv.getUint16(p + 32, true),
+        off = dv.getUint32(p + 42, true);
+      const name = utf8(bytes.subarray(p + 46, p + 46 + nlen));
+      p += 46 + nlen + elen + clen;
+      if (!want(name)) continue;
+      if (dv.getUint32(off, true) !== 0x04034b50) throw fileErr('bad zip');
+      const start = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true);
+      const data = bytes.subarray(start, start + csize);
+      if (method === 0) out[name] = data;
+      else if (method === 8) out[name] = await inflate(data, true);
+    }
+    return out;
+  }
+  // Word: one passage per paragraph; table rows become "cell | cell | cell".
+  async function docxText(bytes) {
+    const z = await unzip(bytes, (n) => n === 'word/document.xml');
+    if (!z['word/document.xml']) throw fileErr('bad docx');
+    const rawT = (x) => (x.match(/<w:t(?:\s[^>]*)?>[\s\S]*?<\/w:t>/g) || []).map((t) => t.replace(/<[^>]+>/g, ''));
+    const xml = utf8(z['word/document.xml']).replace(/<w:tr[ >][\s\S]*?<\/w:tr>/g, (row) => {
+      const cells = (row.match(/<w:tc[ >][\s\S]*?<\/w:tc>/g) || []).map((c) => rawT(c).join(' ').trim());
+      return '<w:p><w:r><w:t>' + cells.join(' | ') + '</w:t></w:r></w:p>';
+    });
+    const paras = [];
+    (xml.match(/<w:p[ >][\s\S]*?<\/w:p>/g) || []).forEach((para) => {
+      let t = '';
+      para.replace(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\/>|<w:br\/>/g, (m, x) => {
+        t += x != null ? xmlText(x) : m.indexOf('tab') > 0 ? '\t' : '\n';
+        return m;
+      });
+      t = t.trim();
+      if (t) paras.push(t);
+    });
+    return paras.join('\n\n');
+  }
+  // Excel: every sheet; each row becomes "Header: value | Header: value", like a CSV document.
+  async function xlsxText(bytes) {
+    const z = await unzip(
+      bytes,
+      (n) => n === 'xl/sharedStrings.xml' || n === 'xl/workbook.xml' || /^xl\/worksheets\/sheet\d+\.xml$/.test(n),
+    );
+    const sheets = Object.keys(z)
+      .filter((n) => /^xl\/worksheets\//.test(n))
+      .sort((a, b) => +a.match(/(\d+)\.xml$/)[1] - +b.match(/(\d+)\.xml$/)[1]);
+    if (!sheets.length) throw fileErr('bad xlsx');
+    const tText = (x) =>
+      xmlText((x.match(/<t(?:\s[^>]*)?>[\s\S]*?<\/t>/g) || []).map((t) => t.replace(/<[^>]+>/g, '')).join(''));
+    const shared = z['xl/sharedStrings.xml']
+      ? (utf8(z['xl/sharedStrings.xml']).match(/<si>[\s\S]*?<\/si>/g) || []).map(tText)
+      : [];
+    const names = z['xl/workbook.xml']
+      ? (utf8(z['xl/workbook.xml']).match(/<sheet\b[^>]*>/g) || []).map((s) => xmlText((s.match(/\sname="([^"]*)"/) || [])[1] || ''))
+      : [];
+    const colIdx = (ref) => {
+      let n = 0;
+      for (const ch of ref) n = n * 26 + ch.charCodeAt(0) - 64;
+      return n - 1;
+    };
+    const blocks = [];
+    sheets.forEach((file, si) => {
+      const rows = [];
+      (utf8(z[file]).match(/<row\b[^>]*?(?:\/>|>[\s\S]*?<\/row>)/g) || []).forEach((row) => {
+        const cells = [];
+        (row.match(/<c\b[^>]*?(?:\/>|>[\s\S]*?<\/c>)/g) || []).forEach((c) => {
+          const head = c.slice(0, c.indexOf('>'));
+          const ref = (head.match(/\sr="([A-Z]+)\d+"/) || [])[1];
+          const type = (head.match(/\st="(\w+)"/) || [])[1];
+          const v = (c.match(/<v>([\s\S]*?)<\/v>/) || [])[1];
+          const val =
+            type === 's'
+              ? shared[+v] || ''
+              : type === 'inlineStr'
+                ? tText(c)
+                : type === 'b'
+                  ? v === '1'
+                    ? 'TRUE'
+                    : 'FALSE'
+                  : v != null
+                    ? xmlText(v)
+                    : '';
+          cells[ref ? colIdx(ref) : cells.length] = String(val).trim();
+        });
+        const vals = Array.from(cells, (x) => x || '');
+        if (vals.some(Boolean)) rows.push(vals);
+      });
+      if (!rows.length) return;
+      const head = rows[0].map((h, i) => h || 'Column ' + (i + 1));
+      const lines = rows.length > 1
+        ? rows.slice(1).map((r) => head.map((h, i) => h + ': ' + (r[i] || '—')).join(' | '))
+        : [head.join(' | ')];
+      blocks.push((sheets.length > 1 ? '# ' + (names[si] || 'Sheet ' + (si + 1)) + '\n\n' : '') + lines.join('\n\n'));
+    });
+    return blocks.join('\n\n');
+  }
+  // PDF: the text of every page, read from the page content streams (compressed streams included).
+  // Fonts with a ToUnicode map are decoded through it. Scanned (image-only) PDFs have no text.
+  async function pdfText(bytes) {
+    const s = latin1(bytes);
+    if (!/%PDF-/.test(s.slice(0, 1024))) throw fileErr('bad pdf');
+    if (/\/Encrypt\b/.test(s)) throw fileErr('it’s password-protected');
+    const objs = {};
+    const re = /(\d+)\s+\d+\s+obj\b/g;
+    let m;
+    while ((m = re.exec(s))) {
+      const start = re.lastIndex;
+      const ei = s.indexOf('endobj', start);
+      const si = s.indexOf('stream', start);
+      if (si >= 0 && (ei < 0 || si < ei)) {
+        const dict = s.slice(start, si);
+        let ds = si + 6;
+        if (s[ds] === '\r') ds++;
+        if (s[ds] === '\n') ds++;
+        const len = (dict.match(/\/Length\s+(\d+)(?!\s+\d+\s+R)/) || [])[1];
+        let end = len != null && s.slice(ds + +len, ds + +len + 40).indexOf('endstream') >= 0 ? ds + +len : -1;
+        if (end < 0) end = s.indexOf('endstream', ds);
+        if (end < 0) break;
+        objs[m[1]] = { dict, raw: s.slice(ds, end) };
+        re.lastIndex = end + 9;
+      } else {
+        objs[m[1]] = { dict: s.slice(start, ei < 0 ? start + 4096 : ei) };
+        if (ei >= 0) re.lastIndex = ei + 6;
+      }
+    }
+    if (!Object.keys(objs).length) throw fileErr('bad pdf');
+    const decode = async (o) => {
+      if (o.text != null || o.raw == null) return o.text;
+      const fm = o.dict.match(/\/Filter\s*(?:\[([^\]]*)\]|\/(\w+))/);
+      const filters = fm ? (fm[1] != null ? fm[1].match(/\/\w+/g) || [] : ['/' + fm[2]]) : [];
+      o.text = '';
+      if (!filters.length) o.text = o.raw;
+      else if (filters.length === 1 && filters[0] === '/FlateDecode')
+        try {
+          o.text = latin1(await inflate(Uint8Array.from(o.raw, (c) => c.charCodeAt(0) & 255), false));
+        } catch (e) {}
+      return o.text;
+    };
+    // Objects packed inside object streams (fonts are often stored there).
+    for (const k of Object.keys(objs)) {
+      const o = objs[k];
+      if (!/\/Type\s*\/ObjStm/.test(o.dict)) continue;
+      const t = await decode(o);
+      const first = +((o.dict.match(/\/First\s+(\d+)/) || [])[1] || 0);
+      const nums = t.slice(0, first).trim().split(/\s+/).map(Number);
+      for (let i = 0; i + 1 < nums.length; i += 2) {
+        const from = first + nums[i + 1],
+          to = i + 3 < nums.length ? first + nums[i + 3] : t.length;
+        if (!objs[nums[i]]) objs[nums[i]] = { dict: t.slice(from, to) };
+      }
+    }
+    // Font resource names (/F1) -> font object -> ToUnicode map.
+    const fontByName = {};
+    const addFonts = (body) =>
+      body.replace(/\/([^\s/<>\[\]()]+)\s+(\d+)\s+\d+\s+R/g, (x, name, num) => {
+        if (!(name in fontByName)) fontByName[name] = num;
+        return x;
+      });
+    Object.keys(objs).forEach((k) => {
+      const d = objs[k].dict;
+      d.replace(/\/Font\s*<<([\s\S]*?)>>/g, (x, body) => addFonts(body));
+      d.replace(/\/Font\s+(\d+)\s+\d+\s+R/g, (x, num) => {
+        if (objs[num]) addFonts(objs[num].dict);
+        return x;
+      });
+    });
+    const cmaps = {};
+    for (const name of Object.keys(fontByName)) {
+      const f = objs[fontByName[name]];
+      const tu = f && (f.dict.match(/\/ToUnicode\s+(\d+)\s+\d+\s+R/) || [])[1];
+      if (tu && objs[tu]) cmaps[name] = parseCMap(await decode(objs[tu]));
+    }
+    // Content streams in page order, then any other stream with text.
+    const order = [];
+    const seen = new Set();
+    const walk = (num, depth) => {
+      const o = objs[num];
+      if (!o || depth > 30 || seen.has('p' + num)) return;
+      seen.add('p' + num);
+      const kids = o.dict.match(/\/Kids\s*\[([^\]]*)\]/);
+      if (kids) (kids[1].match(/(\d+)\s+\d+\s+R/g) || []).forEach((r) => walk(r.split(/\s+/)[0], depth + 1));
+      const c = o.dict.match(/\/Contents\s*(?:(\d+)\s+\d+\s+R|\[([^\]]*)\])/);
+      if (c) (c[1] ? [c[1]] : (c[2].match(/(\d+)\s+\d+\s+R/g) || []).map((r) => r.split(/\s+/)[0])).forEach((n) => order.push(n));
+    };
+    const root = (s.match(/\/Root\s+(\d+)\s+\d+\s+R/) || [])[1];
+    const pages = root && objs[root] && (objs[root].dict.match(/\/Pages\s+(\d+)\s+\d+\s+R/) || [])[1];
+    if (pages) walk(pages, 0);
+    Object.keys(objs).forEach((k) => {
+      if (objs[k].raw != null && order.indexOf(k) < 0) order.push(k);
+    });
+    const out = [];
+    for (const k of order) {
+      const o = objs[k];
+      if (!o || o.raw == null || /\/Subtype\s*\/Image|\/Type\s*\/(ObjStm|XRef|Metadata)/.test(o.dict)) continue;
+      const t = await decode(o);
+      if (!t || /begincmap/.test(t) || !/\bBT\b/.test(t)) continue;
+      const txt = contentText(t, cmaps);
+      if (txt.trim()) out.push(txt);
+    }
+    return out
+      .join('\n')
+      .split('\n')
+      .map((l) => l.replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+      .join('\n');
+  }
+  function parseCMap(t) {
+    const map = new Map();
+    const cs = (t || '').match(/begincodespacerange\s*<([0-9a-fA-F]+)>/);
+    const width = cs ? Math.max(1, cs[1].length / 2) : 1;
+    const uni = (h) => {
+      let r = '';
+      if (h.length <= 2) return h ? String.fromCharCode(parseInt(h, 16)) : '';
+      for (let i = 0; i + 4 <= h.length; i += 4) r += String.fromCharCode(parseInt(h.substr(i, 4), 16));
+      return r;
+    };
+    (t || '').replace(/beginbfchar([\s\S]*?)endbfchar/g, (x, body) =>
+      body.replace(/<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]*)>/g, (y, a, b) => {
+        map.set(parseInt(a, 16), uni(b));
+        return y;
+      }),
+    );
+    (t || '').replace(/beginbfrange([\s\S]*?)endbfrange/g, (x, body) =>
+      body.replace(/<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*(?:<([0-9a-fA-F]*)>|\[([^\]]*)\])/g, (y, a, b, dst, arr) => {
+        const lo = parseInt(a, 16),
+          hi = parseInt(b, 16);
+        if (hi < lo || hi - lo > 65535) return y;
+        if (arr != null)
+          (arr.match(/<[0-9a-fA-F]*>/g) || []).forEach((it, i) => map.set(lo + i, uni(it.slice(1, -1))));
+        else {
+          const base = uni(dst);
+          if (base)
+            for (let c = lo; c <= hi; c++)
+              map.set(c, base.slice(0, -1) + String.fromCharCode(base.charCodeAt(base.length - 1) + c - lo));
+        }
+        return y;
+      }),
+    );
+    return { map, width };
+  }
+  // Text shown by one content stream: strings of Tj, TJ, ' and ", with line breaks where the text moves down.
+  function contentText(c, cmaps) {
+    const WIN = { 0x85: '…', 0x91: '‘', 0x92: '’', 0x93: '“', 0x94: '”', 0x95: '•', 0x96: '–', 0x97: '—', 0xa0: ' ' };
+    let font = null,
+      size = 12,
+      scale = 1,
+      seg = 0,
+      out = '',
+      lastY = null,
+      stack = [];
+    const dec = (bytes) => {
+      const cm = font && cmaps[font];
+      let r = '';
+      if (cm && cm.map.size) {
+        for (let i = 0; i + cm.width <= bytes.length; i += cm.width) {
+          let code = 0;
+          for (let j = 0; j < cm.width; j++) code = code * 256 + bytes.charCodeAt(i + j);
+          r += cm.map.has(code) ? cm.map.get(code) : cm.width === 1 ? String.fromCharCode(code) : '';
+        }
+        return r;
+      }
+      for (let i = 0; i < bytes.length; i++) {
+        const ch = bytes.charCodeAt(i);
+        r += WIN[ch] || (ch >= 32 && (ch < 127 || ch > 160) ? String.fromCharCode(ch) : ch === 9 ? ' ' : '');
+      }
+      return r;
+    };
+    const nl = () => {
+      if (out && !out.endsWith('\n')) out += '\n';
+    };
+    let i = 0;
+    const n = c.length;
+    while (i < n) {
+      const ch = c[i];
+      if (/\s/.test(ch)) {
+        i++;
+      } else if (ch === '%') {
+        while (i < n && c[i] !== '\n' && c[i] !== '\r') i++;
+      } else if (ch === '(') {
+        let depth = 1,
+          str = '';
+        i++;
+        while (i < n && depth) {
+          const x = c[i];
+          if (x === '\\') {
+            const y = c[i + 1];
+            const esc1 = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', '(': '(', ')': ')', '\\': '\\' };
+            if (y in esc1) {
+              str += esc1[y];
+              i += 2;
+            } else if (/[0-7]/.test(y)) {
+              let oct = '';
+              i++;
+              while (oct.length < 3 && /[0-7]/.test(c[i])) oct += c[i++];
+              str += String.fromCharCode(parseInt(oct, 8) & 255);
+            } else if (y === '\r' || y === '\n') {
+              i += y === '\r' && c[i + 2] === '\n' ? 3 : 2;
+            } else {
+              str += y || '';
+              i += 2;
+            }
+            continue;
+          }
+          if (x === '(') depth++;
+          else if (x === ')' && !--depth) {
+            i++;
+            break;
+          }
+          str += x;
+          i++;
+        }
+        stack.push({ s: str });
+      } else if (ch === '<' && c[i + 1] === '<') {
+        i += 2;
+      } else if (ch === '>' && c[i + 1] === '>') {
+        i += 2;
+      } else if (ch === '<') {
+        const end = c.indexOf('>', i);
+        let h = c.slice(i + 1, end < 0 ? n : end).replace(/[^0-9a-fA-F]/g, '');
+        if (h.length % 2) h += '0';
+        let str = '';
+        for (let k = 0; k < h.length; k += 2) str += String.fromCharCode(parseInt(h.substr(k, 2), 16));
+        stack.push({ s: str });
+        i = end < 0 ? n : end + 1;
+      } else if (ch === '[') {
+        stack.push('[');
+        i++;
+      } else if (ch === ']') {
+        const k = stack.lastIndexOf('[');
+        const arr = k < 0 ? [] : stack.splice(k);
+        arr.shift();
+        stack.push({ a: arr });
+        i++;
+      } else if (ch === '/') {
+        let j = i + 1;
+        while (j < n && !/[\s/\[\]()<>{}%]/.test(c[j])) j++;
+        stack.push({ name: c.slice(i + 1, j) });
+        i = j;
+      } else if (/[0-9+\-.]/.test(ch)) {
+        let j = i + 1;
+        while (j < n && /[0-9.]/.test(c[j])) j++;
+        stack.push(+c.slice(i, j) || 0);
+        i = j;
+      } else {
+        let j = i;
+        while (j < n && !/[\s/\[\]()<>{}%]/.test(c[j])) j++;
+        if (j === i) j = i + 1;
+        const op = c.slice(i, j);
+        i = j;
+        if (op === 'Tf') {
+          const f = stack[stack.length - 2];
+          font = f && f.name;
+          if (typeof stack[stack.length - 1] === 'number') size = Math.abs(stack[stack.length - 1]) || size;
+        } else if (op === 'Tj' || op === "'" || op === '"') {
+          if (op !== 'Tj') nl();
+          const t = stack[stack.length - 1];
+          if (t && t.s != null) out += dec(t.s);
+        } else if (op === 'TJ') {
+          const t = stack[stack.length - 1];
+          ((t && t.a) || []).forEach((x) => {
+            if (x && x.s != null) out += dec(x.s);
+            else if (typeof x === 'number' && x < -180 && !out.endsWith(' ')) out += ' ';
+          });
+        } else if (op === 'Td' || op === 'TD') {
+          const ty = stack[stack.length - 1],
+            tx = stack[stack.length - 2];
+          if (typeof ty === 'number' && Math.abs(ty) > 0.01) nl();
+          else if (!/\s$/.test(out) && typeof tx === 'number') {
+            // Same line: a space only when the move is clearly wider than the text written since the last move
+            // (about half the font size per character), i.e. there is a gap between words.
+            const chars = out.length - seg;
+            if (tx * Math.abs(scale) > chars * size * 0.5 * 1.15 + size * 0.2) out += ' ';
+          }
+          seg = out.length;
+        } else if (op === 'Tm') {
+          // A new text position: a new line only when the text moves up or down.
+          const y = stack[stack.length - 1];
+          if (typeof stack[stack.length - 6] === 'number') scale = stack[stack.length - 6] || 1;
+          if (typeof y !== 'number' || lastY == null || Math.abs(y - lastY) > 0.5) nl();
+          else if (!out.endsWith(' ') && !out.endsWith('\n')) out += ' ';
+          if (typeof y === 'number') lastY = y;
+          seg = out.length;
+        } else if (op === 'T*' || op === 'ET') {
+          nl();
+          seg = out.length;
+        } else if (op === 'ID') {
+          const e = c.indexOf('EI', i);
+          i = e < 0 ? n : e + 2;
+        }
+        stack = [];
+      }
+    }
+    return out;
+  }
+  // Reads one file. Returns { content, status: 'indexed' | 'empty' | 'failed', error, truncated }.
+  // Throws (with a message for the user) when a text file can't be used at all.
+  async function readDoc(f) {
+    const ext = extOf(f.name);
+    if (!DOC_EXT.includes(ext)) {
+      const text = await f.text();
+      if (ext === 'json') {
+        try {
+          JSON.parse(text);
+        } catch (e) {
+          throw fileErr('isn’t valid JSON');
+        }
+      }
+      return { content: text, status: 'indexed' };
+    }
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    const bad = { pdf: 'it isn’t a valid PDF', docx: 'it isn’t a valid Word document', xlsx: 'it isn’t a valid Excel workbook' }[ext];
+    let text;
+    try {
+      text = ext === 'pdf' ? await pdfText(bytes) : ext === 'docx' ? await docxText(bytes) : await xlsxText(bytes);
+    } catch (e) {
+      const why = e && e.userMessage && /^it/.test(e.userMessage) ? e.userMessage : bad;
+      return { content: '', status: 'failed', error: why };
+    }
+    text = String(text || '')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    let truncated = false;
+    if (text.length > MAX_FILE) {
+      text = text.slice(0, MAX_FILE);
+      truncated = true;
+    }
+    return { content: text, status: text ? 'indexed' : 'empty', truncated };
+  }
   function validateFile(f, names) {
     const ext = extOf(f.name);
-    if (!ALLOWED_EXT.includes(ext)) return '“' + f.name + '” isn’t supported. Upload .txt, .csv, .md or .json files.';
-    if (f.size > MAX_FILE) return '“' + f.name + '” is larger than 1 MB.';
+    // Size first, so an oversized file is told about the limit whatever its type.
+    const max = DOC_EXT.includes(ext) || !ALLOWED_EXT.includes(ext) ? MAX_DOC_FILE : MAX_FILE;
+    if (f.size > max)
+      return (
+        '“' + f.name + '” is larger than the ' + fmtLimit(max) + ' size limit' + (ALLOWED_EXT.includes(ext) ? ' for .' + ext + ' files.' : '.')
+      );
+    if (!ALLOWED_EXT.includes(ext)) return '“' + f.name + '” isn’t supported. Upload ' + EXT_LIST + ' files.';
     if (f.size === 0) return '“' + f.name + '” is empty.';
     if (names.has(f.name.toLowerCase())) return '“' + f.name + '” already exists in this knowledge base.';
     return null;
   }
-  async function readFiles(files, names, limit, onAdd) {
+  // Reads `files` and hands each usable one to onAdd({ name, size, content, status, error }).
+  // `job` (optional) shows progress and can be cancelled.
+  async function readFiles(files, names, limit, onAdd, job) {
     let added = 0;
     for (const f of files) {
+      if (job && job.cancelled) break;
       const err = validateFile(f, names);
       if (err) {
         toast(err, 'error');
@@ -4792,26 +5673,78 @@ Email,Email,Lowercase and validate format`,
         toast('An agent can have up to ' + MAX_DOCS + ' documents.', 'error');
         break;
       }
-      let text;
-      try {
-        text = await f.text();
-      } catch (e) {
-        toast('Couldn’t read “' + f.name + '”.', 'error');
-        continue;
+      if (job) {
+        job.current = f.name;
+        uploadProgress();
       }
-      if (extOf(f.name) === 'json') {
-        try {
-          JSON.parse(text);
-        } catch (e) {
-          toast('“' + f.name + '” isn’t valid JSON.', 'error');
-          continue;
+      let r;
+      try {
+        r = await readDoc(f);
+      } catch (e) {
+        if (!(job && job.cancelled))
+          toast(e && e.userMessage ? '“' + f.name + '” ' + e.userMessage + '.' : 'Couldn’t read “' + f.name + '”.', 'error');
+        continue;
+      } finally {
+        if (job) {
+          job.done++;
+          uploadProgress();
         }
       }
-      onAdd({ name: f.name, size: f.size, content: text });
+      if (job && job.cancelled) break;
+      if (r.status === 'failed')
+        toast('Couldn’t index “' + f.name + '”: ' + r.error + '. It’s listed with the status Failed.', 'error');
+      else if (r.status === 'empty')
+        toast('No text could be extracted from “' + f.name + '” (it may be a scanned image). It has 0 passages.', 'error');
+      else if (r.truncated) toast('“' + f.name + '” has a lot of text: only the first 1 MB was kept.', 'error');
+      onAdd({ name: f.name, size: f.size, content: r.content, status: r.status, error: r.error || '' });
       names.add(f.name.toLowerCase());
       added++;
     }
     return added;
+  }
+  const docStatusOf = (d) => (d.status === 'failed' ? 'failed' : d.status === 'empty' ? 'empty' : 'indexed');
+  // A new document record from what readFiles produced.
+  function newDoc(agentId, f) {
+    const d = { id: uid('d'), agentId, name: f.name, type: extOf(f.name), size: f.size, content: f.content || '', uploadedAt: now() };
+    if (f.status && f.status !== 'indexed') d.status = f.status;
+    if (f.error) d.error = f.error;
+    return d;
+  }
+  // Updates the progress line of the upload in progress without redrawing the page.
+  function uploadProgress() {
+    const job = ui.upload;
+    const el = document.querySelector('[data-testid="upload-progress-text"]');
+    if (!job || !el) return;
+    el.textContent = uploadProgressText(job);
+    const bar = document.querySelector('[data-testid="upload-progress-bar"]');
+    if (bar) bar.style.width = Math.round((job.done / Math.max(1, job.total)) * 100) + '%';
+  }
+  function uploadProgressText(job) {
+    return (
+      'Reading and indexing ' +
+      (job.current ? '“' + job.current + '”' : plural(job.total, 'file')) +
+      (job.total > 1 ? ' (' + Math.min(job.done + 1, job.total) + ' of ' + job.total + ')' : '') +
+      '…'
+    );
+  }
+  function uploadProgressHtml() {
+    const job = ui.upload;
+    if (!job) return '';
+    return (
+      '<div class="upload-progress" role="status" data-testid="upload-progress"><div class="up-row"><span data-testid="upload-progress-text">' +
+      esc(uploadProgressText(job)) +
+      '</span><button type="button" class="btn sm" data-action="cancel-upload" data-testid="btn-cancel-upload">Cancel upload</button></div><div class="up-bar"><i data-testid="upload-progress-bar" style="width:' +
+      Math.round((job.done / Math.max(1, job.total)) * 100) +
+      '%"></i></div></div>'
+    );
+  }
+  function cancelUpload() {
+    const job = ui.upload;
+    if (!job) return;
+    job.cancelled = true;
+    ui.upload = null;
+    if (job.wake) job.wake();
+    render();
   }
   async function uploadFiles(files, agentId) {
     if (!canUpload()) {
@@ -4823,27 +5756,62 @@ Email,Email,Lowercase and validate format`,
       toast('Choose an agent to upload to.', 'error');
       return;
     }
-    const names = new Set(agentDocs(agentId).map((d) => d.name.toLowerCase()));
-    const n = await readFiles(
-      files,
-      names,
-      () => MAX_DOCS - agentDocs(agentId).length,
-      (f) =>
-        state.docs.push({
-          id: uid('d'),
-          agentId,
-          name: f.name,
-          type: extOf(f.name),
-          size: f.size,
-          content: f.content,
-          uploadedAt: now(),
-        }),
-    );
-    if (n) {
-      save();
-      render();
-      toast('Uploaded ' + plural(n, 'document') + ' to ' + a.name);
+    if (!canViewAgent(a)) {
+      toast('Only the agent’s owner or an admin can add documents to it.', 'error');
+      return;
     }
+    // Report wrong types, sizes and duplicates straight away; only usable files start an upload.
+    const known = new Set(agentDocs(agentId).map((d) => d.name.toLowerCase()));
+    const usable = [];
+    for (const f of files) {
+      const err = validateFile(f, known);
+      if (err) toast(err, 'error');
+      else {
+        usable.push(f);
+        known.add(f.name.toLowerCase());
+      }
+    }
+    if (!usable.length) return;
+    // One upload at a time: a new one waits for the one in progress.
+    const run = uploadQueue.then(() => runUpload(usable, agentId));
+    uploadQueue = run.catch(() => {});
+    return run;
+  }
+  let uploadQueue = Promise.resolve();
+  async function runUpload(files, agentId) {
+    const a = getAgent(agentId);
+    if (!a) return;
+    const job = { agentId, total: files.length, done: 0, current: '', cancelled: false, started: now(), wake: null };
+    ui.upload = job;
+    render();
+    const pending = [];
+    const names = new Set(agentDocs(agentId).map((d) => d.name.toLowerCase()));
+    try {
+      await readFiles(files, names, () => MAX_DOCS - agentDocs(agentId).length - pending.length, (f) => pending.push(f), job);
+      // Keep the progress and its Cancel button on screen for a moment, so even a quick upload can be stopped.
+      const wait = 900 - (now() - job.started);
+      if (wait > 0 && !job.cancelled)
+        await new Promise((res) => {
+          job.wake = res;
+          setTimeout(res, wait);
+        });
+    } finally {
+      if (ui.upload === job) ui.upload = null;
+    }
+    if (job.cancelled) {
+      render();
+      toast('Upload cancelled. No documents were added.');
+      return;
+    }
+    if (!getAgent(agentId)) {
+      render();
+      return;
+    }
+    pending.forEach((f) => state.docs.push(newDoc(agentId, f)));
+    if (pending.length) save();
+    render();
+    const ok = pending.filter((f) => f.status !== 'failed').length;
+    if (ok) toast('Uploaded ' + plural(ok, 'document') + ' to ' + a.name);
   }
   async function queueFiles(files) {
     const b = ui.builder;
@@ -5368,10 +6336,10 @@ Email,Email,Lowercase and validate format`,
       case 'pin-agent': {
         const ag = getAgent(id);
         if (!ag) break;
-        ag.pinned = !ag.pinned;
+        const on = togglePin(ag);
         save();
         render();
-        toast(ag.pinned ? 'Agent pinned' : 'Agent unpinned');
+        toast(on ? 'Agent pinned' : 'Agent unpinned');
         break;
       }
       case 'start-agent-chat':
@@ -5399,6 +6367,10 @@ Email,Email,Lowercase and validate format`,
       case 'clear-agent-chats': {
         const ag = getAgent(id);
         if (!ag) break;
+        if (!canViewAgent(ag)) {
+          toast('Only the agent’s owner or an admin can change this agent.', 'error');
+          break;
+        }
         confirmBox(
           'Clear all chats?',
           'Every chat with “' + ag.name + '” will be deleted. Documents stay.',
@@ -5417,6 +6389,9 @@ Email,Email,Lowercase and validate format`,
         );
         break;
       }
+      case 'cancel-upload':
+        cancelUpload();
+        break;
       case 'discard-config':
         ui.cfg = null;
         render();
@@ -6163,17 +7138,7 @@ Email,Email,Lowercase and validate format`,
         createdAt: now(),
       };
       state.agents.push(ag);
-      b.files.forEach((x) =>
-        state.docs.push({
-          id: uid('d'),
-          agentId: ag.id,
-          name: x.name,
-          type: extOf(x.name),
-          size: x.size,
-          content: x.content,
-          uploadedAt: now(),
-        }),
-      );
+      b.files.forEach((x) => state.docs.push(newDoc(ag.id, x)));
       ui.builder = null;
       save();
       go('agent-' + ag.id);
@@ -6183,6 +7148,10 @@ Email,Email,Lowercase and validate format`,
     if (kind === 'agent-config') {
       const ag = getAgent(f.dataset.id);
       if (!ag) return;
+      if (!canViewAgent(ag)) {
+        toast('Only the agent’s owner or an admin can change this agent.', 'error');
+        return;
+      }
       const v = readAgentForm(f, ag);
       const errs = validateAgent(v, ag.id);
       if (Object.keys(errs).length) {
@@ -6211,6 +7180,10 @@ Email,Email,Lowercase and validate format`,
       const errs = {};
       if (!ag) {
         toast('Choose an agent to add the document to.', 'error');
+        return;
+      }
+      if (!canViewAgent(ag)) {
+        toast('Only the agent’s owner or an admin can change this agent.', 'error');
         return;
       }
       if (!title) errs.title = 'Document title is required';
@@ -6668,6 +7641,39 @@ Email,Email,Lowercase and validate format`,
     },
     true,
   );
+  // (Registered before the handler below, so it runs first.)
+  let leaveConfigOk = false;
+  // Runs before the app's own hashchange handlers: moving away from a Configuration tab with unsaved
+  // edits goes back to it and asks first. The edits stay on screen until the user chooses.
+  window.addEventListener(
+    'hashchange',
+    (e) => {
+      if (leaveConfigOk) {
+        leaveConfigOk = false;
+        return;
+      }
+      const from = String(e.oldURL || '').split('#')[1] || '';
+      if (!/^agent-[a-z0-9]+-config$/.test(from) || !session || !configDirty()) return;
+      e.stopImmediatePropagation();
+      const to = location.hash.slice(1);
+      history.replaceState(null, '', '#' + from);
+      ui.lastHash = location.hash;
+      confirmBox(
+        'Discard unsaved changes?',
+        'You changed this agent’s settings but didn’t save them. Leave this page and discard the changes, or stay to keep editing.',
+        'Discard changes',
+        true,
+        () => {
+          ui.cfg = null;
+          leaveConfigOk = true;
+          location.hash = to;
+        },
+      );
+      if (ui.modal) ui.modal.cancelLabel = 'Stay on page';
+      renderModal();
+    },
+    true,
+  );
   window.addEventListener('hashchange', () => {
     ui.sideOpen = false;
     ui.pop = null;
@@ -6789,6 +7795,8 @@ Email,Email,Lowercase and validate format`,
   const canCreateAgent = () => isAdmin() || state.policy.allowAgentCreate;
   const canDeleteAgent = (a) => isAdmin() || (a && session && a.ownerId === session.userId);
   const myChats = () => state.chats.filter((c) => session && c.ownerId === session.userId);
+  // Only an admin or the agent's owner can open an agent's page (settings, instructions, documents).
+  const canViewAgent = (a) => isAdmin() || !!(a && session && a.ownerId === session.userId);
   const userByEmail = (e) =>
     state.users.find(
       (u) =>
@@ -9102,6 +10110,23 @@ Email,Email,Lowercase and validate format`,
           agentNoLongerExists();
           return;
         }
+        // Check the session with the server first: an expired session goes to sign-in and deletes nothing.
+        if (ui.deletingAgent) return;
+        ui.deletingAgent = true;
+        verifySession('The agent wasn’t deleted.').then((ok) => {
+          ui.deletingAgent = false;
+          if (!ok) return;
+          syncFromStorage();
+          if (!getAgent(id)) {
+            agentNoLongerExists();
+            return;
+          }
+          removeAgent(id, a);
+        });
+      },
+    );
+  }
+  function removeAgent(id, a) {
         if (ui.gen) {
           const gc = getChat(ui.gen.chatId);
           if (gc && gc.agentId === id) stopGen();
@@ -9118,8 +10143,19 @@ Email,Email,Lowercase and validate format`,
           go(isAdmin() && h.indexOf('admin') === 0 ? h : 'agents');
         else render();
         toast('Agent deleted');
-      },
-    );
+  }
+  // Asks the server whether the session is still valid. On 401/403 the user is sent to sign-in;
+  // if the server can't be reached, `failMsg` explains that nothing was done. Resolves true when valid.
+  function verifySession(failMsg) {
+    if (!session || !session.token) return Promise.resolve(false);
+    return api('/api/auth/me')
+      .then(() => true)
+      .catch((err) => {
+        if (err && (err.status === 401 || err.status === 403)) {
+          if (session) sessionExpired();
+        } else toast('Can’t reach the server. ' + (failMsg || '') + ' Try again.', 'error');
+        return false;
+      });
   }
 
   /* =================== Routing and rendering =================== */
@@ -11007,11 +12043,24 @@ Email,Email,Lowercase and validate format`,
   let sqlInit = null;
   // True while the ERP snapshot is still loading after sign-in (pages show "—" rather than an error).
   var snapshotLoading = false;
+  // Loads the SQL engine script (about 1.3 MB) in the background, so the app starts without waiting for it.
+  function loadSqlEngine() {
+    if (typeof window.initSqlJs === 'function') return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = '/vendor/sql-asm.js';
+      s.async = true;
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error('it couldn’t be downloaded'));
+      document.head.appendChild(s);
+    });
+  }
   function initDb() {
     if (!sqlInit)
       sqlInit = (async () => {
         try {
-          SQL = await initSqlJs();
+          await loadSqlEngine();
+          SQL = await window.initSqlJs();
         } catch (e) {
           dbError = 'The SQL engine failed to load: ' + ((e && e.message) || e);
         }
@@ -11204,6 +12253,7 @@ Email,Email,Lowercase and validate format`,
     if (Array.isArray(s.prompts)) state.prompts = s.prompts;
     if (Array.isArray(s.schedules)) state.schedules = s.schedules;
     if (s.checklists && typeof s.checklists === 'object') state.checklists = s.checklists;
+    if (s.pins && typeof s.pins === 'object') state.pins = s.pins;
     resetUiRefs();
     // Don't throw away an agent's settings being edited unless that agent is gone.
     if (cfg && getAgent(cfg.id)) ui.cfg = cfg;
@@ -11245,6 +12295,36 @@ Email,Email,Lowercase and validate format`,
     if (wasAgent && !getAgent(wasAgent)) ui.modal = null;
     render();
   });
+  /* ---------- Configuration tab: warn before leaving with unsaved changes ---------- */
+  // True when the Configuration form on screen differs from the saved agent.
+  function configDirty() {
+    const form = document.querySelector('form[data-form="agent-config"]');
+    const a = form && getAgent(form.dataset.id);
+    if (!a) return false;
+    const v = readAgentForm(form, a);
+    const str = (x) => String(x == null ? '' : x).trim();
+    if (['name', 'client', 'source', 'target', 'description', 'instructions', 'color', 'tone'].some((k) => str(v[k]) !== str(a[k])))
+      return true;
+    if (+v.creativity !== +a.creativity) return true;
+    if (['kbOnly', 'citations', 'followups'].some((k) => !!v[k] !== !!a[k])) return true;
+    const st = (l) => (l || []).map(str).filter(Boolean).join('\n');
+    return st(v.starters) !== st(a.starters);
+  }
+  // Admin > Agents > Open: check the session with the server before showing the agent's data.
+  document.addEventListener(
+    'click',
+    (e) => {
+      const link = e.target.closest && e.target.closest('[data-testid="adm-btn-open-agent"]');
+      if (!link || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const to = (link.getAttribute('href') || '').replace(/^#/, '');
+      verifySession('The agent wasn’t opened.').then((ok) => {
+        if (ok && to) go(to);
+      });
+    },
+    true,
+  );
   // Coming back to a tab: make sure it shows what other tabs changed meanwhile.
   window.addEventListener('focus', () => {
     if (session && dbReady && syncFromStorage()) render();
@@ -11282,11 +12362,12 @@ Email,Email,Lowercase and validate format`,
   }
   async function boot() {
     initDb(); // not awaited: the engine downloads while the session is checked
-    try {
-      Object.assign(authProviders, await api('/api/auth/providers'));
-    } catch (e) {
-      // Keep the defaults if the server can't be reached; the buttons report errors themselves.
-    }
+    // The sign-in providers are only needed on the sign-in page: load them alongside the session check
+    // instead of before it (one round trip less on every reload).
+    // Keep the defaults if the server can't be reached; the buttons report errors themselves.
+    const providers = api('/api/auth/providers')
+      .then((p) => Object.assign(authProviders, p))
+      .catch(() => {});
     if (await handleOAuthReturn()) {
       // OAuth callback processing sets either the enrolled account or an error state.
     } else if (session && session.token) {
@@ -11319,6 +12400,7 @@ Email,Email,Lowercase and validate format`,
         state.users = [];
       }
     } else session = null;
+    if (!session) await providers;
     dbReady = true;
     render();
     loadCaps();

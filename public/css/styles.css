@@ -3075,3 +3075,86 @@ pre.sql {
   color: var(--muted);
   font-size: 0.92rem;
 }
+
+/* Knowledge: document status and upload progress */
+.pill.doc-status.st-indexed {
+  background: color-mix(in srgb, var(--ok, #2e9e6a) 16%, transparent);
+  color: var(--ok, #1f7a50);
+}
+.pill.doc-status.st-empty {
+  background: color-mix(in srgb, #c98a00 18%, transparent);
+  color: #8a5e00;
+}
+.pill.doc-status.st-failed {
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  color: var(--danger);
+}
+[data-theme='dark'] .pill.doc-status.st-empty {
+  color: #ffc15e;
+}
+.doc-status-why {
+  font-size: 0.74rem;
+  margin-top: 2px;
+  white-space: normal;
+  max-width: 220px;
+}
+.upload-progress {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2, var(--surface-3));
+}
+.upload-progress .up-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.86rem;
+}
+.upload-progress .up-row span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.upload-progress .up-bar {
+  margin-top: 8px;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.upload-progress .up-bar i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  transition: width 0.2s;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .pill.doc-status.st-empty {
+    color: #ffc15e;
+  }
+}
+/* Analytics: period filter */
+.an-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.an-range label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.an-range .err {
+  flex-basis: 100%;
+}
+.bars.many .bar-col span {
+  font-size: 0.6rem;
+}

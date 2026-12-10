@@ -1,6 +1,7 @@
 // Builds the Express app: JSON API under /api, the web app from /public.
 const express = require('express');
 const path = require('path');
+const fs = require('fs');
 const helmet = require('helmet');
 const compression = require('compression');
 const { rateLimit } = require('express-rate-limit');
@@ -104,7 +105,36 @@ function createApp() {
     '/vendor',
     express.static(path.join(__dirname, '..', 'node_modules', 'sql.js', 'dist'), { index: false, maxAge: '1d' }),
   );
-  app.use(express.static(path.join(__dirname, '..', 'public')));
+  // The page links its script and styles as /js/app.js?v=<last change>. Browsers keep a versioned file
+  // (no request at all on reload) until a deploy changes it, which changes the link.
+  const PUB = path.join(__dirname, '..', 'public');
+  const ASSETS = ['/js/app.js', '/css/styles.css', '/css/nova.css'];
+  const assetVersion = (p) => {
+    try {
+      return Math.floor(fs.statSync(path.join(PUB, p)).mtimeMs).toString(36);
+    } catch (e) {
+      return '0';
+    }
+  };
+  app.get(['/', '/index.html'], (req, res, next) => {
+    fs.readFile(path.join(PUB, 'index.html'), 'utf8', (err, html) => {
+      if (err) return next(err);
+      ASSETS.forEach((a) => {
+        html = html.split('"' + a + '"').join('"' + a + '?v=' + assetVersion(a) + '"');
+      });
+      res.setHeader('Cache-Control', 'no-cache');
+      res.type('html').send(html);
+    });
+  });
+  app.use(
+    express.static(PUB, {
+      cacheControl: false,
+      setHeaders: (res) => {
+        const versioned = res.req && res.req.query && res.req.query.v && ASSETS.includes(res.req.path);
+        res.setHeader('Cache-Control', versioned ? 'public, max-age=31536000, immutable' : 'no-cache');
+      },
+    }),
+  );
 
   app.use((err, req, res, next) => {
     if (res.headersSent) return next(err);
