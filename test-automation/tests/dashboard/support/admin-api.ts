@@ -93,7 +93,17 @@ export async function adminSession(): Promise<SignedIn> {
 
 /** Any method, any token (or none) - for authorization tests. */
 export async function rawRequest(method: string, path: string, token?: string, data?: unknown): Promise<APIResponse> {
-  return (await client()).fetch(path, { method, headers: bearer(token), data, failOnStatusCode: false });
+  // A read that dies on the network (ECONNRESET, socket hang up - the hosted server drops connections now
+  // and then) is sent again, up to 3 tries. Writes are never repeated.
+  const tries = /^(GET|HEAD)$/i.test(method) ? 3 : 1;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await (await client()).fetch(path, { method, headers: bearer(token), data, failOnStatusCode: false });
+    } catch (error) {
+      if (attempt >= tries || !/ECONNRESET|socket hang up|ETIMEDOUT|EPIPE|ECONNREFUSED/i.test(String(error))) throw error;
+      await new Promise((r) => setTimeout(r, 2_000 * attempt));
+    }
+  }
 }
 
 /** Records "Signed out" the way the app does on Log out (ends the user's sessions). */

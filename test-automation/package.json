@@ -29,7 +29,17 @@
     "test:users": "playwright test tests/users",
     "report:users": "playwright show-report test-results/users/all/report",
     "test:agents": "playwright test tests/agents",
-    "report:agents": "playwright show-report test-results/agents/all/report"
+    "report:agents": "playwright show-report test-results/agents/all/report",
+    "test:admin-common": "playwright test tests/admin-common",
+    "report:admin-common": "playwright show-report test-results/admin-common/all/report",
+    "test:erp-data": "playwright test tests/erp-data",
+    "report:erp-data": "playwright show-report test-results/erp-data/all/report",
+    "test:audit-log": "playwright test tests/audit-log",
+    "report:audit-log": "playwright show-report test-results/audit-log/all/report",
+    "test:settings": "playwright test tests/settings",
+    "report:settings": "playwright show-report test-results/settings/all/report",
+    "test:admin-panels": "playwright test tests/erp-data tests/audit-log tests/settings tests/admin-common",
+    "report:admin-panels": "playwright show-report test-results/admin-panels/all/report"
   },
   "keywords": [],
   "author": "",
