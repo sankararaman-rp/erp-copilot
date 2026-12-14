@@ -3158,3 +3158,24 @@ pre.sql {
 .bars.many .bar-col span {
   font-size: 0.6rem;
 }
+
+/* Small spinner inside a button while its action runs (e.g. Restore sample ERP data). */
+.btn-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  display: inline-block;
+  animation: btn-spin 0.8s linear infinite;
+}
+@keyframes btn-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn-spinner {
+    animation-duration: 2.4s;
+  }
+}

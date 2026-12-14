@@ -333,8 +333,10 @@ async function checkRecord(db, table, metadata, record) {
       );
     }
   }
+  // A record that repeats every other field of an existing one is a duplicate. Not for one-value
+  // tables: two currencies may share the same rate.
   const others = Object.fromEntries(Object.entries(fields).filter(([name]) => name !== primaryKey));
-  if (await db.collection(table).findOne(others)) {
+  if (Object.keys(others).length > 1 && (await db.collection(table).findOne(others))) {
     return conflict(`An identical ${what} already exists.`);
   }
   return { fields };

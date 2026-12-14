@@ -653,13 +653,27 @@ router.put(
 );
 
 // Events the browser reports (everything else is logged by the server itself).
+// Actions done in the browser (agents, documents, exports) that the browser reports for the audit log.
+const BROWSER_EVENTS = [
+  'logout',
+  'agent_created',
+  'agent_updated',
+  'agent_deleted',
+  'doc_uploaded',
+  'doc_added',
+  'db_exported',
+  'briefing_generated',
+];
 router.post(
   '/event',
   requireAuth,
   ah(async (req, res) => {
     const action = String((req.body && req.body.action) || '');
-    if (!['logout', 'agent_deleted', 'briefing_generated'].includes(action))
+    if (!BROWSER_EVENTS.includes(action))
       return res.status(400).json({ error: 'validation', message: 'Unknown event.' });
+    // Only admins can export the ERP data, so only they can report an export.
+    if (action === 'db_exported' && req.user.role !== 'admin')
+      return res.status(403).json({ error: 'forbidden', message: 'Only admins can export ERP data.' });
     await logEvent(req.user, action, String(req.body.detail || '').slice(0, 500));
     // Signing out ends the session on the server too, so a copied token stops working.
     if (action === 'logout') await revokeSessions(req.user.id);

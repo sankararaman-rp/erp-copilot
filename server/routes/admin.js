@@ -6,6 +6,7 @@ const { logEvent } = require('../audit');
 const { getPolicy } = require('../policy');
 const { seedErpData } = require('../seed-lib');
 const { ah } = require('../util');
+const { clearSnapshotCache } = require('./data');
 
 router.use(requireAuth, requireAdmin);
 
@@ -58,6 +59,8 @@ router.post(
   '/restore-db',
   ah(async (req, res) => {
     const counts = await seedErpData(getDb());
+    // The ERP snapshot is cached in memory: drop it so the restored records are served right away.
+    clearSnapshotCache();
     await logEvent(req.user, 'db_restored', 'Sample database restored');
     res.json({ ok: true, counts });
   }),

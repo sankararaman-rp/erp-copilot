@@ -74,7 +74,12 @@ async function ensureCollectionIndexes(collection, table, columns) {
   const uniqueFields = Object.fromEntries(
     columns.filter((column) => column.name !== primaryKey).map((column) => [column.name, 1]),
   );
-  if (Object.keys(uniqueFields).length) await collection.createIndex(uniqueFields, { unique: true });
+  // No duplicate rows. Not for one-value collections (fx_rates): two currencies may share a rate,
+  // so drop that index where an earlier version created it.
+  if (Object.keys(uniqueFields).length > 1) await collection.createIndex(uniqueFields, { unique: true });
+  else if (Object.keys(uniqueFields).length === 1 && typeof collection.dropIndex === 'function') {
+    await quietly(collection.dropIndex(Object.keys(uniqueFields)[0] + '_1'));
+  }
   if (table !== 'companies' && table !== 'fx_rates') await collection.createIndex({ company_id: 1 });
   // Look-ups used when validating links and cascading deletes.
   for (const column of ['partner_id', 'document_id', 'account_id', 'currency']) {
@@ -82,12 +87,15 @@ async function ensureCollectionIndexes(collection, table, columns) {
   }
 }
 
-// Ignores "namespace not found" when a collection doesn't exist yet.
+// Ignores "namespace not found" (no collection yet) and "index not found" (nothing to drop).
 async function quietly(promise) {
   try {
     await promise;
   } catch (error) {
-    if (error && error.codeName !== 'NamespaceNotFound' && error.code !== 26) throw error;
+    const missing =
+      ['NamespaceNotFound', 'IndexNotFound'].includes(error && error.codeName) ||
+      [26, 27].includes(error && error.code);
+    if (!missing) throw error;
   }
 }
 

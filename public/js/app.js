@@ -5062,7 +5062,26 @@ Email,Email,Lowercase and validate format`,
           if (e && e.code === 'declined') return;
           copyText(data, 'Saving isn’t available here, so the content was copied to your clipboard.');
         });
-    } else copyText(data, 'Downloads aren’t available in this view, so the content was copied to your clipboard.');
+    } else if (downloadFile(filename, data)) toast(okMsg);
+    else copyText(data, 'Downloads aren’t available in this view, so the content was copied to your clipboard.');
+  }
+  // Saves text as a file through the browser (a temporary download link). False if that isn't possible.
+  function downloadFile(filename, data) {
+    try {
+      const type = /\.csv$/i.test(filename) ? 'text/csv' : /\.sql$/i.test(filename) ? 'application/sql' : 'text/plain';
+      const url = URL.createObjectURL(new Blob([data], { type: type + ';charset=utf-8' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      return true;
+    } catch (e) {
+      return false;
+    }
   }
   function chatMarkdown(c) {
     const a = getAgent(c.agentId);
@@ -5117,6 +5136,7 @@ Email,Email,Lowercase and validate format`,
     });
     state.agents.push(c);
     agentDocs(a.id).forEach((d) => state.docs.push(Object.assign({}, d, { id: uid('d'), agentId: c.id })));
+    audit('agent_created', 'Agent “' + c.name + '” created as a copy of “' + a.name + '”');
     save();
     render();
     toast('Agent duplicated', 'ok', { label: 'Open', fn: () => go('agent-' + c.id) });
@@ -5816,6 +5836,8 @@ Email,Email,Lowercase and validate format`,
       return;
     }
     pending.forEach((f) => state.docs.push(newDoc(agentId, f)));
+    if (pending.length)
+      audit('doc_uploaded', pending.map((f) => '“' + f.name + '”').join(', ') + ' uploaded to agent “' + a.name + '”');
     if (pending.length) save();
     render();
     const ok = pending.filter((f) => f.status !== 'failed').length;
@@ -7147,6 +7169,10 @@ Email,Email,Lowercase and validate format`,
       };
       state.agents.push(ag);
       b.files.forEach((x) => state.docs.push(newDoc(ag.id, x)));
+      audit(
+        'agent_created',
+        'Agent “' + ag.name + '” for ' + ag.client + (b.files.length ? ' with ' + plural(b.files.length, 'document') : ''),
+      );
       ui.builder = null;
       save();
       go('agent-' + ag.id);
@@ -7169,7 +7195,19 @@ Email,Email,Lowercase and validate format`,
         return;
       }
       v.starters = (v.starters || []).filter(Boolean);
+      const oldName = ag.name;
+      const changed = Object.keys(v).filter((k) => JSON.stringify(v[k]) !== JSON.stringify(ag[k]));
       Object.assign(ag, v);
+      if (changed.length)
+        audit(
+          'agent_updated',
+          'Agent “' +
+            ag.name +
+            '” updated' +
+            (ag.name !== oldName ? ' (renamed from “' + oldName + '”)' : '') +
+            ': ' +
+            changed.join(', '),
+        );
       ui.cfg = null;
       save();
       render();
@@ -7228,6 +7266,7 @@ Email,Email,Lowercase and validate format`,
         content,
         uploadedAt: now(),
       });
+      audit('doc_added', 'Text document “' + name + '” added to agent “' + ag.name + '”');
       ui.pasteErr = null;
       ui.pasteVal = null;
       save();
@@ -10175,16 +10214,20 @@ Email,Email,Lowercase and validate format`,
   function refreshPolicy() {
     if (!session || !session.token || !dbReady || policyCheck || isAdmin()) return;
     policyCheck = api('/api/auth/me')
-      .then((r) => {
+      .then(async (r) => {
         if (!r || !r.policy || !session || isAdmin()) return;
+        const liveBefore = state.policy.allowLive;
         const before = JSON.stringify(state.policy);
         state.policy = Object.assign({}, state.policy, r.policy);
-        const changed = JSON.stringify(state.policy) !== before;
-        if (!state.policy.allowLive && ui.model === 'live') liveTurnedOff();
-        else if (changed) {
-          save();
-          render();
-        }
+        if (JSON.stringify(state.policy) === before) return;
+        const wasLive = ui.model === 'live';
+        // Whether Nova Live is available comes from the server and depends on this setting: ask again.
+        if (state.policy.allowLive !== liveBefore) await loadServerAi();
+        if (!session) return;
+        if (!state.policy.allowLive && ui.model === 'live') ui.model = 'local';
+        save();
+        render();
+        if (wasLive && ui.model !== 'live') toast('Your admin turned off Nova Live AI. Answers now use Nova Local.');
       })
       .catch(() => {})
       .then(() => {
@@ -10199,6 +10242,8 @@ Email,Email,Lowercase and validate format`,
     render();
     toast('Your admin turned off Nova Live AI. Answers now use Nova Local.');
   }
+  // Back / Forward (or reopening the same page) closes an open menu, like moving to another page does.
+  window.addEventListener('popstate', closePop);
   window.addEventListener('popstate', refreshPolicy);
   window.addEventListener('hashchange', refreshPolicy);
   window.addEventListener('focus', refreshPolicy);
@@ -10650,6 +10695,8 @@ Email,Email,Lowercase and validate format`,
   const ERP_FORMAT_HINTS = { fiscal_year_start: 'MM-DD, e.g. 04-01', period: 'YYYY-MM, e.g. 2026-04' };
   // Set when the ERP data couldn't be refreshed; the older copy stays on screen with this message.
   let erpRefreshError = '';
+  // True while Restore sample ERP data runs on the server.
+  let erpRestoring = false;
   // How each collection links to the others; shown on the collection cards.
   const ERP_DATA_NOTES = {
     companies: 'Client companies · currency → Exchange Rates',
@@ -10712,6 +10759,19 @@ Email,Email,Lowercase and validate format`,
         (!q || u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q)) &&
         (A.urole === 'all' || u.role === A.urole) &&
         (A.ustatus === 'all' || u.status === A.ustatus),
+    );
+  }
+  function erpRecordCount() {
+    return TABLES.reduce((n, t) => n + dbq1('SELECT COUNT(*) FROM ' + t), 0);
+  }
+  // Audit events matching the Audit log's search and action filter, newest first.
+  function auditRows() {
+    const A = ui.adm;
+    const q = A.aq.trim().toLowerCase();
+    return state.audit.filter(
+      (a) =>
+        (A.aaction === 'all' || a.action === A.aaction) &&
+        (!q || (a.actor + ' ' + a.detail).toLowerCase().includes(q)),
     );
   }
   function viewAdminErpData() {
@@ -11189,12 +11249,7 @@ Email,Email,Lowercase and validate format`,
       title = 'Audit log';
       const A = ui.adm;
       const acts = [...new Set(state.audit.map((a) => a.action))].sort();
-      const q = A.aq.trim().toLowerCase();
-      const list = state.audit.filter(
-        (a) =>
-          (A.aaction === 'all' || a.action === A.aaction) &&
-          (!q || (a.actor + ' ' + a.detail).toLowerCase().includes(q)),
-      );
+      const list = auditRows();
       body =
         '<div class="toolbar"><input class="inp grow" type="search" id="adm-aq" placeholder="Search actor or detail" value="' +
         esc(A.aq) +
@@ -11261,9 +11316,9 @@ Email,Email,Lowercase and validate format`,
         TABLES.length +
         ' collections.</p><div class="ac-actions" style="margin-top:12px"><button class="btn" data-action="adm-export-sql" data-testid="adm-btn-export-sql">' +
         icon('download', 'sm') +
-        'Export current data as SQL</button><button class="btn danger-text" data-action="adm-restore-db" data-testid="adm-btn-restore-db">' +
-        icon('refresh', 'sm') +
-        'Restore sample ERP data</button></div></section>' +
+        'Export current data as SQL</button><button class="btn danger-text" data-action="adm-restore-db" data-testid="adm-btn-restore-db"' +
+        (erpRestoring ? ' disabled aria-busy="true">' + '<span class="btn-spinner" aria-hidden="true"></span>Restoring…' : '>' + icon('refresh', 'sm') + 'Restore sample ERP data') +
+        '</button></div></section>' +
         '<section class="card"><h2>Workspace data</h2><p class="card-sub">Restores sample agents, documents, chats, users and schedules.</p><div class="ac-actions" style="margin-top:12px"><button class="btn danger-text" data-action="reset-data" data-testid="adm-btn-reset-data">Reset demo data</button></div></section></div>';
     }
     return (
@@ -11831,22 +11886,35 @@ Email,Email,Lowercase and validate format`,
         go('new');
         focusComposerSoon();
         break;
-      case 'adm-export-audit':
+      case 'adm-export-audit': {
+        // The same events the table shows (search and action filter applied).
+        const rows = auditRows();
+        // A cell starting with = + - @ or a tab / carriage return would run as a formula in a
+        // spreadsheet: an apostrophe in front keeps it as text.
+        const cell = (c) => {
+          const text = String(c == null ? '' : c);
+          return '"' + (/^[=+\-@\t\r]/.test(text) ? "'" + text : text).replace(/"/g, '""') + '"';
+        };
         saveFile(
           'audit-log.csv',
           'Time,Actor,Role,Action,Detail\n' +
-            state.audit
-              .map((a) =>
-                [new Date(a.ts).toISOString(), a.actor, a.role, a.action, a.detail]
-                  .map((c) => '"' + String(c).replace(/"/g, '""') + '"')
-                  .join(','),
-              )
-              .join('\n'),
-          'Audit log exported',
+            rows.map((a) => [new Date(a.ts).toISOString(), a.actor, a.role, a.action, a.detail].map(cell).join(',')).join('\n'),
+          'Audit log exported (' + plural(rows.length, 'event') + ')',
         );
         break;
+      }
       case 'adm-export-sql':
-        if (DB) saveFile('erp_copilot_export.sql', sqlDump(), 'ERP data exported as SQL');
+        if (!DB) {
+          toast(
+            snapshotLoading
+              ? 'The ERP data is still loading. Try again in a moment.'
+              : 'The ERP data couldn’t be loaded, so there is nothing to export' + (dbError ? ': ' + dbError : '.'),
+            'error',
+          );
+          break;
+        }
+        saveFile('erp_copilot_export.sql', sqlDump(), 'ERP data exported as SQL');
+        audit('db_exported', 'ERP data exported as SQL (' + plural(erpRecordCount(), 'record') + ')');
         break;
       case 'adm-restore-db':
         confirmBox(
@@ -12642,6 +12710,17 @@ Email,Email,Lowercase and validate format`,
     go(r.user.role === 'admin' ? 'admin' : 'new');
     toast('Signed in as ' + r.user.name + ' (' + (r.user.role === 'admin' ? 'Admin' : 'User') + ')');
   }
+  // Events the browser reports to the server's audit log. The server records sign-in, users, ERP
+  // records, settings and restores itself.
+  var SERVER_EVENTS = [
+    'agent_created',
+    'agent_updated',
+    'agent_deleted',
+    'doc_uploaded',
+    'doc_added',
+    'db_exported',
+    'briefing_generated',
+  ];
   function audit(action, detail) {
     const u = me();
     if (adminLoad.auditTotal) adminLoad.auditTotal++;
@@ -12654,7 +12733,7 @@ Email,Email,Lowercase and validate format`,
       detail: detail || '',
     });
     // Sign-out is reported by the logout handler, which waits for the server to end the session.
-    if (session && session.token && (action === 'agent_deleted' || action === 'briefing_generated')) {
+    if (session && session.token && SERVER_EVENTS.includes(action)) {
       api('/api/auth/event', { method: 'POST', body: { action, detail } }).catch(() => {});
     }
   }
@@ -12897,20 +12976,32 @@ Email,Email,Lowercase and validate format`,
         }
         case 'adm-restore-db':
           take();
+          if (erpRestoring) break;
           confirmBox(
             'Restore sample ERP data?',
-            'Every company, invoice and financial record in MongoDB returns to the original sample data for all users. Changes made through Chat will be lost.',
+            'Every company, invoice and financial record in MongoDB returns to the original sample data for all users. Records added since are deleted. Changes made through Chat will be lost.',
             'Restore database',
             true,
-            () =>
+            () => {
+              // One restore at a time; the button shows it is working until the server answers.
+              if (erpRestoring) return;
+              erpRestoring = true;
+              render();
               api('/api/admin/restore-db', { method: 'POST' })
                 .then(async () => {
+                  erpRestoring = false;
                   await loadSnapshot();
                   await refreshAdminData();
                   render();
                   toast('Sample database restored');
                 })
-                .catch((err) => toast(err.message, 'error')),
+                .catch((err) => toast(err.message, 'error'))
+                .finally(() => {
+                  if (!erpRestoring) return;
+                  erpRestoring = false;
+                  render();
+                });
+            },
           );
           break;
       }
