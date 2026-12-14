@@ -1,5 +1,6 @@
 // /api/data – the ERP database.
-//   GET  /snapshot  every signed-in user (read)
+//   GET  /snapshot   admins only: the whole ERP database, for the ERP Data pages and exports
+//   GET  /chat-data  every signed-in user: the same records, read-only, for answering chat questions
 //   POST /records   admins only: create a validated ERP record
 //   POST /changes   admins only: deletes/updates confirmed in Chat
 const crypto = require('crypto');
@@ -85,34 +86,35 @@ router.use((req, res, next) => {
   next();
 });
 
-router.get(
-  '/snapshot',
-  requireAuth,
-  ah(async (req, res) => {
-    if (!snapCache) {
-      const db = getDb();
-      const names = Object.keys(PK);
-      // Read the collections in parallel: one round trip to MongoDB instead of eleven in a row.
-      const rows = await Promise.all(
-        names.map((t) =>
-          db
-            .collection(t)
-            .find({}, { projection: { _id: 0 } })
-            .toArray(),
-        ),
-      );
-      const body = JSON.stringify({
-        schema: getSchema(),
-        tables: Object.fromEntries(names.map((t, i) => [t, rows[i]])),
-      });
-      snapCache = { body, etag: '"' + crypto.createHash('sha1').update(body).digest('base64') + '"' };
-    }
-    // Overrides the API-wide no-store: the browser may keep it, but must revalidate every time.
-    res.set({ ETag: snapCache.etag, 'Cache-Control': 'private, no-cache' });
-    if (req.headers['if-none-match'] === snapCache.etag) return res.status(304).end();
-    res.type('application/json').send(snapCache.body);
-  }),
-);
+// Both read routes send the same cached snapshot.
+async function sendSnapshot(req, res) {
+  if (!snapCache) {
+    const db = getDb();
+    const names = Object.keys(PK);
+    // Read the collections in parallel: one round trip to MongoDB instead of eleven in a row.
+    const rows = await Promise.all(
+      names.map((t) =>
+        db
+          .collection(t)
+          .find({}, { projection: { _id: 0 } })
+          .toArray(),
+      ),
+    );
+    const body = JSON.stringify({
+      schema: getSchema(),
+      tables: Object.fromEntries(names.map((t, i) => [t, rows[i]])),
+    });
+    snapCache = { body, etag: '"' + crypto.createHash('sha1').update(body).digest('base64') + '"' };
+  }
+  // Overrides the API-wide no-store: the browser may keep it, but must revalidate every time.
+  res.set({ ETag: snapCache.etag, 'Cache-Control': 'private, no-cache' });
+  if (req.headers['if-none-match'] === snapCache.etag) return res.status(304).end();
+  res.type('application/json').send(snapCache.body);
+}
+
+router.get('/snapshot', requireAuth, requireAdmin, ah(sendSnapshot));
+// Users can't browse or export ERP data, but Chat answers their questions from it in the browser.
+router.get('/chat-data', requireAuth, ah(sendSnapshot));
 
 router.post(
   '/records',

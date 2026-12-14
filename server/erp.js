@@ -23,6 +23,6 @@ const PK = {
 const LEGACY_TABLES = ['customers', 'vendors', 'invoices', 'bills'];
 
 // Bump when the ERP schema changes; the server reseeds ERP data once on the next start.
-const ERP_SCHEMA_VERSION = 3;
+const ERP_SCHEMA_VERSION = 4;
 
 module.exports = { PK, TABLES: Object.keys(PK), LEGACY_TABLES, ERP_SCHEMA_VERSION };

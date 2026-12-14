@@ -257,6 +257,14 @@ async function checkRecord(db, table, metadata, record) {
   }
   if (bag.any) return invalid(bag, missing);
 
+  // An invoice or bill without a currency is in its company's currency.
+  if (table === 'documents' && fields.currency == null && fields.company_id) {
+    const company =
+      (await db.collection('companies').findOne({ company_id: fields.company_id })) ||
+      (await db.collection('companies').findOne({ company_id: sameText(fields.company_id) }));
+    if (company && company.currency) fields.currency = company.currency;
+  }
+
   // 5. Links to other records (matched without regard to case, stored with the linked record's spelling).
   for (const foreignKey of metadata.foreignKeys) {
     const value = fields[foreignKey.column];

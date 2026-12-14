@@ -146,7 +146,8 @@ with `docker compose up -d`.
 | POST | /api/auth/oauth/complete | anyone | Create a normal User account with a password and linked provider |
 | POST | /api/auth/oauth/exchange | anyone | Complete a provider sign-in for an existing linked account |
 | GET | /api/auth/me | signed in | Current user and permissions |
-| GET | /api/data/snapshot | signed in | All ERP collections |
+| GET | /api/data/snapshot | admin | All ERP collections (ERP Data pages, SQL export) |
+| GET | /api/data/chat-data | signed in | The same ERP records, read-only, for answering chat questions |
 | POST | /api/data/records | admin | Create a validated ERP record in MongoDB; duplicate IDs and identical records are rejected |
 | DELETE | /api/data/records/:table/:id | admin | Delete an ERP record and related rows marked `ON DELETE CASCADE` in the SQL schema |
 | POST | /api/data/changes | admin | Apply deletes/upserts confirmed in Chat |

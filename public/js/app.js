@@ -9012,7 +9012,7 @@ Email,Email,Lowercase and validate format`,
       const r = await caps.sample.json(
         'Translate the question into ONE SQLite query for this ERP database.\nSchema:\n' +
           schemaText() +
-          "\nNotes: partners holds customers (partner_type = 'Customer') and vendors (partner_type = 'Vendor'); documents holds invoices (doc_type = 'Invoice') and bills (doc_type = 'Bill') linked by partner_id; payments link to documents by document_id; journal_entries link to chart_of_accounts by account_id; chart_of_accounts.account_type is one of Asset, Liability, Equity, Income or Expense, and account_subtype holds the detail (Bank, Accounts Receivable, Fixed Asset, Cost of Goods Sold …). Amounts are in each company’s currency; multiply by fx_rates.usd_rate (join on currency) when comparing companies. Use SELECT with LIMIT 50 unless the user explicitly asks to delete, update or insert data. Return JSON {\"sql\": string or null, \"note\": one short sentence describing the result}. Return {\"sql\": null} if the question is not about this data.\nQuestion: " +
+          "\nNotes: partners holds customers (partner_type = 'Customer') and vendors (partner_type = 'Vendor'); documents holds invoices (doc_type = 'Invoice') and bills (doc_type = 'Bill') linked by partner_id; payments link to documents by document_id; journal_entries link to chart_of_accounts by account_id; chart_of_accounts.account_type is one of Asset, Liability, Equity, Income or Expense, and account_subtype holds the detail (Bank, Accounts Receivable, Fixed Asset, Cost of Goods Sold …). Amounts are in each company’s currency (documents.currency gives the currency of each invoice or bill); multiply by fx_rates.usd_rate (join on currency) when comparing companies. Use SELECT with LIMIT 50 unless the user explicitly asks to delete, update or insert data. Return JSON {\"sql\": string or null, \"note\": one short sentence describing the result}. Return {\"sql\": null} if the question is not about this data.\nQuestion: " +
           text,
         { modelTier: liveTier(), cache: false, signal: ctl.signal },
       );
@@ -11414,7 +11414,14 @@ Email,Email,Lowercase and validate format`,
           const name = column[1];
           const type = String(column[2] || '').toUpperCase();
           const required = column[3] === 1 || column[5] === 1;
-          const value = v[name] !== undefined ? v[name] : name === 'company_id' && m.companyId ? m.companyId : '';
+          const value =
+            v[name] !== undefined
+              ? v[name]
+              : name === 'company_id' && m.companyId
+                ? m.companyId
+                : name === 'currency' && table === 'documents' && m.companyId
+                  ? dbq1('SELECT currency FROM companies WHERE company_id = ?', [m.companyId]) || ''
+                  : '';
           const id = 'erp-record-' + name;
           const label = name.replace(/_/g, ' ');
           const fieldMessage = fieldErr(e, name, 'erp-record-error-' + name);
@@ -12300,7 +12307,8 @@ Email,Email,Lowercase and validate format`,
     /* MongoDB is the source of truth; nothing to store locally. */
   }
   async function loadSnapshot() {
-    const [s] = await Promise.all([api('/api/data/snapshot'), initDb()]);
+    // Admins load the full ERP data; users get the read-only copy that Chat answers from.
+    const [s] = await Promise.all([api(isAdmin() ? '/api/data/snapshot' : '/api/data/chat-data'), initDb()]);
     if (!SQL) throw new Error(dbError || 'The SQL engine failed to load.');
     const d = new SQL.Database();
     d.exec(s.schema);
