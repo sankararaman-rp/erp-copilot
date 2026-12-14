@@ -50,6 +50,18 @@ const RESULT_FOLDERS: Record<string, string> = {
   'users/ui-accessibility': 'test-results/users/ui-accessibility',
   'users/performance': 'test-results/users/performance',
   'tests/users': 'test-results/users/all',
+  // Agents (admin console > Agents, agent detail, workspace Agents list): one folder per category, then the whole suite.
+  'agents/admin-agents-panel': 'test-results/agents/admin-agents-panel',
+  'agents/agent-header-tabs': 'test-results/agents/agent-header-tabs',
+  'agents/agent-overview': 'test-results/agents/agent-overview',
+  'agents/instructions-compliance': 'test-results/agents/instructions-compliance',
+  'agents/agent-knowledge': 'test-results/agents/agent-knowledge',
+  'agents/agent-configuration': 'test-results/agents/agent-configuration',
+  'agents/agent-analytics': 'test-results/agents/agent-analytics',
+  'agents/workspace-agents-list': 'test-results/agents/workspace-agents-list',
+  'agents/security-access': 'test-results/agents/security-access',
+  'agents/non-functional': 'test-results/agents/non-functional',
+  'tests/agents': 'test-results/agents/all',
 };
 if (process.env.RESULTS_DIR === undefined) {
   const cliArgs = process.argv.slice(2).map((arg) => arg.replace(/\\/g, '/'));

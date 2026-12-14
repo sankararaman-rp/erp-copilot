@@ -27,7 +27,9 @@
     "test:dashboard:ui": "playwright test tests/dashboard/ui",
     "report:dashboard:ui": "playwright show-report test-results/dashboard/ui/report",
     "test:users": "playwright test tests/users",
-    "report:users": "playwright show-report test-results/users/all/report"
+    "report:users": "playwright show-report test-results/users/all/report",
+    "test:agents": "playwright test tests/agents",
+    "report:agents": "playwright show-report test-results/agents/all/report"
   },
   "keywords": [],
   "author": "",
