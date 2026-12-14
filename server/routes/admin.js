@@ -13,13 +13,17 @@ router.get(
   '/audit',
   ah(async (req, res) => {
     const limit = Math.max(1, Math.min(Math.floor(Number(req.query.limit)) || 500, 2000));
-    const audit = await getDb()
-      .collection('audit_log')
-      .find({}, { projection: { _id: 0 } })
-      .sort({ ts: -1 })
-      .limit(limit)
-      .toArray();
-    res.json({ audit });
+    const col = getDb().collection('audit_log');
+    // `total` lets the page say when it shows only the latest events of a longer log.
+    const [audit, total] = await Promise.all([
+      col
+        .find({}, { projection: { _id: 0 } })
+        .sort({ ts: -1 })
+        .limit(limit)
+        .toArray(),
+      col.countDocuments({}),
+    ]);
+    res.json({ audit, total, limit });
   }),
 );
 

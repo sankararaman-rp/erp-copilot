@@ -9,16 +9,10 @@ const { PK } = require('../erp');
 const { getSchema, getTableMetadata } = require('../seed-lib');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { logEvent } = require('../audit');
+const { checkRecord } = require('../erp-rules');
 const { ah } = require('../util');
 
 const MAX_OPS = 10000;
-
-// Allowed values for the type columns of the merged collections.
-const TYPE_VALUES = {
-  partners: { partner_type: ['Customer', 'Vendor'] },
-  documents: { doc_type: ['Invoice', 'Bill'] },
-};
-const PARTNER_FOR_DOCUMENT = { Invoice: 'Customer', Bill: 'Vendor' };
 
 // Records in other collections that reference `record` without ON DELETE CASCADE
 // (e.g. companies.currency -> fx_rates). Deleting the record would leave them dangling.
@@ -134,107 +128,12 @@ router.post(
     }
 
     const metadata = (await getTableMetadata())[table];
-    const columns = new Map(metadata.columns.map((column) => [column.name, column]));
-    const fields = {};
-    for (const [name, value] of Object.entries(record)) {
-      const column = columns.get(name);
-      if (!column || name === '_id') {
-        return res.status(400).json({ error: 'validation', message: `Field “${name}” is not valid for ${table}.` });
-      }
-      if (value !== null && !['string', 'number', 'boolean'].includes(typeof value)) {
-        return res.status(400).json({ error: 'validation', message: `Field “${name}” must be a simple value.` });
-      }
-      if (value == null || value === '') {
-        if (column.required) {
-          return res
-            .status(400)
-            .json({ error: 'validation', message: `Field “${name}” is required.`, fields: { [name]: 'Required' } });
-        }
-        fields[name] = null;
-        continue;
-      }
-
-      if (/^(INTEGER|REAL|NUMERIC|DECIMAL)/i.test(column.type)) {
-        const numeric = Number(value);
-        if (!Number.isFinite(numeric) || (/^INTEGER/i.test(column.type) && !Number.isInteger(numeric))) {
-          return res.status(400).json({
-            error: 'validation',
-            message: `Field “${name}” must be a valid ${/^INTEGER/i.test(column.type) ? 'whole number' : 'number'}.`,
-            fields: { [name]: 'Enter a valid number' },
-          });
-        }
-        fields[name] = numeric;
-      } else {
-        fields[name] = String(value).trim();
-      }
-    }
-
-    for (const column of metadata.columns) {
-      if (column.required && (fields[column.name] == null || fields[column.name] === '')) {
-        return res.status(400).json({
-          error: 'validation',
-          message: `Field “${column.name}” is required.`,
-          fields: { [column.name]: 'Required' },
-        });
-      }
-    }
-    for (const column of metadata.columns) {
-      if (!Object.prototype.hasOwnProperty.call(fields, column.name)) fields[column.name] = null;
-    }
-
-    for (const [name, allowed] of Object.entries(TYPE_VALUES[table] || {})) {
-      if (fields[name] != null && !allowed.includes(fields[name])) {
-        return res.status(400).json({
-          error: 'validation',
-          message: `Field “${name}” must be one of: ${allowed.join(', ')}.`,
-          fields: { [name]: `Use ${allowed.join(' or ')}` },
-        });
-      }
-    }
-
     const db = getDb();
-    for (const foreignKey of metadata.foreignKeys) {
-      const value = fields[foreignKey.column];
-      const referenced =
-        value == null ? null : await db.collection(foreignKey.table).findOne({ [foreignKey.targetColumn]: value });
-      if (
-        value != null &&
-        (!referenced || (fields.company_id && referenced.company_id && referenced.company_id !== fields.company_id))
-      ) {
-        return res.status(400).json({
-          error: 'validation',
-          message: `The selected ${foreignKey.column.replace(/_/g, ' ')} is not available for this company.`,
-          fields: { [foreignKey.column]: 'Choose a record for this company' },
-        });
-      }
-      // An invoice must belong to a customer and a bill to a vendor.
-      if (table === 'documents' && foreignKey.table === 'partners' && referenced) {
-        const expected = PARTNER_FOR_DOCUMENT[fields.doc_type];
-        if (expected && referenced.partner_type !== expected) {
-          return res.status(400).json({
-            error: 'validation',
-            message: `${fields.doc_type === 'Invoice' ? 'An invoice' : 'A bill'} must be linked to a ${expected.toLowerCase()}.`,
-            fields: { partner_id: `Choose a ${expected.toLowerCase()}` },
-          });
-        }
-      }
-    }
-
+    // Types, required fields, fixed lists, number ranges, dates, links, balances and duplicates.
+    const checked = await checkRecord(db, table, metadata, record);
+    if (checked.status) return res.status(checked.status).json(checked.body);
+    const { fields } = checked;
     const primaryKey = PK[table];
-    if (await db.collection(table).findOne({ [primaryKey]: fields[primaryKey] })) {
-      return res.status(409).json({
-        error: 'validation',
-        message: `A ${table.replace(/_/g, ' ').replace(/s$/, '')} with this ${primaryKey.replace(/_/g, ' ')} already exists.`,
-        fields: { [primaryKey]: 'This value is already in use' },
-      });
-    }
-    const duplicateFields = Object.fromEntries(Object.entries(fields).filter(([name]) => name !== primaryKey));
-    if (await db.collection(table).findOne(duplicateFields)) {
-      return res.status(409).json({
-        error: 'validation',
-        message: `An identical ${table.replace(/_/g, ' ').replace(/s$/, '')} record already exists.`,
-      });
-    }
 
     try {
       await db.collection(table).insertOne(fields);

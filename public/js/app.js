@@ -90,8 +90,15 @@
   };
   const fmtSize = (b) =>
     b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(1) + ' KB' : (b / 1048576).toFixed(2) + ' MB';
+  // Date and time, e.g. "Dec 14, 5:47 PM"; dates from another year add the year ("Dec 31, 2025, 11:59 PM").
   const fmtDate = (t) =>
-    new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    new Date(t).toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      year: new Date(t).getFullYear() !== new Date(now()).getFullYear() ? 'numeric' : undefined,
+      hour: 'numeric',
+      minute: '2-digit',
+    });
   function fmtAgo(t) {
     const d = now() - t;
     if (d < 6e4) return 'Just now';
@@ -4964,6 +4971,7 @@ Email,Email,Lowercase and validate format`,
         caps.sample = null;
         ui.model = 'local';
       }
+      if (err && err.code === 'sampling_disabled') liveTurnedOff();
       ui.gen = null;
       save();
       if (chatVisible(chat)) render();
@@ -8368,7 +8376,7 @@ Email,Email,Lowercase and validate format`,
         items:
           'SELECT item_id, sku, name, item_type, unit_price, unit_cost, qty_on_hand FROM items WHERE company_id = ?',
         chart_of_accounts:
-          'SELECT account_number, account_name, account_type, is_active FROM chart_of_accounts WHERE company_id = ? ORDER BY account_number',
+          'SELECT account_number, account_name, account_type, account_subtype, is_active FROM chart_of_accounts WHERE company_id = ? ORDER BY account_number',
         journal_entries:
           'SELECT j.je_id, j.je_date, a.account_number, a.account_name, j.memo, j.debit, j.credit FROM journal_entries j JOIN chart_of_accounts a ON a.account_id = j.account_id WHERE j.company_id = ? ORDER BY j.je_date DESC',
         payments:
@@ -8890,6 +8898,7 @@ Email,Email,Lowercase and validate format`,
         caps.sample = null;
         ui.model = 'local';
       }
+      if (err && err.code === 'sampling_disabled') liveTurnedOff();
       msg.model = 'local';
       streamLocal(
         chat,
@@ -8964,7 +8973,7 @@ Email,Email,Lowercase and validate format`,
       const r = await caps.sample.json(
         'Translate the question into ONE SQLite query for this ERP database.\nSchema:\n' +
           schemaText() +
-          "\nNotes: partners holds customers (partner_type = 'Customer') and vendors (partner_type = 'Vendor'); documents holds invoices (doc_type = 'Invoice') and bills (doc_type = 'Bill') linked by partner_id; payments link to documents by document_id; journal_entries link to chart_of_accounts by account_id. Amounts are in each company’s currency; multiply by fx_rates.usd_rate (join on currency) when comparing companies. Use SELECT with LIMIT 50 unless the user explicitly asks to delete, update or insert data. Return JSON {\"sql\": string or null, \"note\": one short sentence describing the result}. Return {\"sql\": null} if the question is not about this data.\nQuestion: " +
+          "\nNotes: partners holds customers (partner_type = 'Customer') and vendors (partner_type = 'Vendor'); documents holds invoices (doc_type = 'Invoice') and bills (doc_type = 'Bill') linked by partner_id; payments link to documents by document_id; journal_entries link to chart_of_accounts by account_id; chart_of_accounts.account_type is one of Asset, Liability, Equity, Income or Expense, and account_subtype holds the detail (Bank, Accounts Receivable, Fixed Asset, Cost of Goods Sold …). Amounts are in each company’s currency; multiply by fx_rates.usd_rate (join on currency) when comparing companies. Use SELECT with LIMIT 50 unless the user explicitly asks to delete, update or insert data. Return JSON {\"sql\": string or null, \"note\": one short sentence describing the result}. Return {\"sql\": null} if the question is not about this data.\nQuestion: " +
           text,
         { modelTier: liveTier(), cache: false, signal: ctl.signal },
       );
@@ -8994,6 +9003,7 @@ Email,Email,Lowercase and validate format`,
         caps.sample = null;
         ui.model = 'local';
       }
+      if (err && err.code === 'sampling_disabled') liveTurnedOff();
     }
     if (!ui.gen || ui.gen.msgId !== msg.id) return;
     msg.model = 'local';
@@ -10158,6 +10168,41 @@ Email,Email,Lowercase and validate format`,
       });
   }
 
+  // The admin can change user permissions at any time. They are checked again when the user moves
+  // around the app or comes back to the tab, so that, for example, a user on Nova Live is switched to
+  // Nova Local as soon as the admin turns Live AI off, without signing in again.
+  let policyCheck = null;
+  function refreshPolicy() {
+    if (!session || !session.token || !dbReady || policyCheck || isAdmin()) return;
+    policyCheck = api('/api/auth/me')
+      .then((r) => {
+        if (!r || !r.policy || !session || isAdmin()) return;
+        const before = JSON.stringify(state.policy);
+        state.policy = Object.assign({}, state.policy, r.policy);
+        const changed = JSON.stringify(state.policy) !== before;
+        if (!state.policy.allowLive && ui.model === 'live') liveTurnedOff();
+        else if (changed) {
+          save();
+          render();
+        }
+      })
+      .catch(() => {})
+      .then(() => {
+        policyCheck = null;
+      });
+  }
+  function liveTurnedOff() {
+    state.policy.allowLive = false;
+    save();
+    if (isAdmin() || ui.model !== 'live') return;
+    ui.model = 'local';
+    render();
+    toast('Your admin turned off Nova Live AI. Answers now use Nova Local.');
+  }
+  window.addEventListener('popstate', refreshPolicy);
+  window.addEventListener('hashchange', refreshPolicy);
+  window.addEventListener('focus', refreshPolicy);
+
   /* =================== Routing and rendering =================== */
   function parseRoute() {
     const h = decodeURIComponent(location.hash.slice(1));
@@ -10585,6 +10630,26 @@ Email,Email,Lowercase and validate format`,
     budgets: 'budget',
     fx_rates: 'exchange rate',
   };
+  // Columns that only accept these values (the server checks the same lists): shown as dropdowns.
+  const ERP_FIXED_VALUES = {
+    partners: { partner_type: ['Customer', 'Vendor'] },
+    documents: { doc_type: ['Invoice', 'Bill'] },
+    chart_of_accounts: { account_type: ['Asset', 'Liability', 'Equity', 'Income', 'Expense'] },
+  };
+  // Columns usually picked from the values already in use: the form suggests those values.
+  const ERP_LIST_COLUMNS = {
+    companies: ['industry', 'country', 'city', 'erp_system', 'legacy_system', 'implementation_status'],
+    erp_modules: ['module_name', 'status'],
+    chart_of_accounts: ['account_subtype'],
+    partners: ['category', 'country', 'payment_terms', 'status'],
+    items: ['item_type'],
+    documents: ['status'],
+    payments: ['method'],
+    budgets: ['department'],
+  };
+  const ERP_FORMAT_HINTS = { fiscal_year_start: 'MM-DD, e.g. 04-01', period: 'YYYY-MM, e.g. 2026-04' };
+  // Set when the ERP data couldn't be refreshed; the older copy stays on screen with this message.
+  let erpRefreshError = '';
   // How each collection links to the others; shown on the collection cards.
   const ERP_DATA_NOTES = {
     companies: 'Client companies · currency → Exchange Rates',
@@ -10651,8 +10716,27 @@ Email,Email,Lowercase and validate format`,
   }
   function viewAdminErpData() {
     const A = ui.adm;
-    if (!DB) return '<div class="empty"><h2>ERP data unavailable</h2><p>' + esc(dbError) + '</p></div>';
+    if (!DB)
+      return (
+        '<div class="empty" role="alert" data-testid="adm-erp-unavailable"><h2>ERP data unavailable</h2><p>The ERP data couldn’t be loaded' +
+        (dbError ? ': ' + esc(dbError) : '.') +
+        '</p><button class="btn" data-action="adm-erp-retry" data-testid="adm-btn-erp-retry">' +
+        icon('refresh', 'sm') +
+        'Retry</button></div>'
+      );
     if (!TABLES.includes(A.table)) A.table = 'companies';
+    return erpRefreshBanner() + viewAdminErpDataBody(A);
+  }
+  // Shown above the ERP data when a refresh failed: the records on screen are the last ones loaded.
+  function erpRefreshBanner() {
+    if (!erpRefreshError) return '';
+    return (
+      '<div class="banner" role="alert" data-testid="adm-erp-refresh-error">Couldn’t refresh the ERP data (' +
+      esc(erpRefreshError) +
+      '). The records below may be out of date. <button class="btn sm" data-action="adm-erp-retry" data-testid="adm-btn-erp-retry">Retry</button></div>'
+    );
+  }
+  function viewAdminErpDataBody(A) {
 
     let company = null;
     if (A.company) {
@@ -10754,8 +10838,12 @@ Email,Email,Lowercase and validate format`,
     const filters = table !== 'fx_rates' && A.company ? ['company_id = ?'] : [];
     const params = filters.length ? [A.company] : [];
     if (A.dq.trim()) {
-      filters.push('(' + columns.map((column) => 'CAST(' + column[1] + ' AS TEXT) LIKE ?').join(' OR ') + ')');
-      columns.forEach(() => params.push('%' + A.dq.trim() + '%'));
+      // % and _ are LIKE wildcards: escape them (and the escape character) so they match literally.
+      const term = A.dq.trim().replace(/[\\%_]/g, '\\$&');
+      filters.push(
+        '(' + columns.map((column) => 'CAST(' + column[1] + " AS TEXT) LIKE ? ESCAPE '\\'").join(' OR ') + ')',
+      );
+      columns.forEach(() => params.push('%' + term + '%'));
     }
     const where = filters.length ? ' WHERE ' + filters.join(' AND ') : '';
     const total = dbq1('SELECT COUNT(*) FROM ' + table + where, params);
@@ -11117,9 +11205,17 @@ Email,Email,Lowercase and validate format`,
         '</span><button class="btn" data-action="adm-export-audit" data-testid="adm-btn-export-audit">' +
         icon('download', 'sm') +
         'Export CSV</button></div>' +
+        (adminLoad.auditTotal > state.audit.length
+          ? '<p class="card-sub" data-testid="adm-audit-limit-note">Showing the latest ' +
+            state.audit.length.toLocaleString('en-US') +
+            ' of ' +
+            adminLoad.auditTotal.toLocaleString('en-US') +
+            ' events. Search, the action filter and Export CSV cover these ' +
+            state.audit.length.toLocaleString('en-US') +
+            '.</p>'
+          : '') +
         '<section class="card" style="padding:6px 12px"><div class="table-wrap"><table class="tbl" data-testid="adm-audit-table"><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Detail</th></tr></thead><tbody>' +
         list
-          .slice(0, 200)
           .map(
             (a) =>
               '<tr data-testid="adm-audit-row"><td>' +
@@ -11345,6 +11441,42 @@ Email,Email,Lowercase and validate format`,
               fieldMessage
             );
           }
+          const fixed = (ERP_FIXED_VALUES[table] || {})[name];
+          if (fixed) {
+            return (
+              '<label class="lbl" for="' +
+              id +
+              '">' +
+              esc(label) +
+              (required ? ' <span class="opt">Required</span>' : '') +
+              '</label><select class="inp' +
+              (e[name] ? ' invalid' : '') +
+              '" id="' +
+              id +
+              '" name="' +
+              esc(name) +
+              '" aria-describedby="erp-record-error-' +
+              esc(name) +
+              '" data-testid="erp-record-field-' +
+              esc(name) +
+              '"><option value="">Select ' +
+              esc(label) +
+              '</option>' +
+              fixed
+                .map(
+                  (option) =>
+                    '<option' + (String(value) === option ? ' selected' : '') + '>' + esc(option) + '</option>',
+                )
+                .join('') +
+              '</select>' +
+              fieldMessage
+            );
+          }
+          const suggestions = (ERP_LIST_COLUMNS[table] || []).includes(name)
+            ? dbq('SELECT DISTINCT ' + name + ' FROM ' + table + ' WHERE ' + name + " IS NOT NULL AND " + name + " <> '' ORDER BY 1").rows.map((row) => row[0])
+            : [];
+          const listId = 'erp-record-list-' + name;
+          const hint = ERP_FORMAT_HINTS[name];
           const inputType = type === 'DATE' ? 'date' : /^(INTEGER|REAL|NUMERIC|DECIMAL)/.test(type) ? 'number' : 'text';
           const step = /^INTEGER/.test(type) ? '1' : 'any';
           const maxLength = (type.match(/VARCHAR\((\d+)\)/) || [])[1];
@@ -11365,6 +11497,8 @@ Email,Email,Lowercase and validate format`,
             '" ' +
             (inputType === 'number' ? 'step="' + step + '" ' : '') +
             (maxLength ? 'maxlength="' + maxLength + '" ' : '') +
+            (suggestions.length ? 'list="' + listId + '" autocomplete="off" ' : '') +
+            (hint ? 'placeholder="' + esc(hint) + '" ' : '') +
             'value="' +
             esc(value) +
             '" ' +
@@ -11374,6 +11508,13 @@ Email,Email,Lowercase and validate format`,
             '" data-testid="erp-record-field-' +
             esc(name) +
             '">' +
+            (suggestions.length
+              ? '<datalist id="' +
+                listId +
+                '">' +
+                suggestions.map((option) => '<option value="' + esc(option) + '">').join('') +
+                '</datalist>'
+              : '') +
             fieldMessage
           );
         })
@@ -11387,7 +11528,9 @@ Email,Email,Lowercase and validate format`,
         '<p class="card-sub">This record will be saved to MongoDB.</p>' +
         (m.banner ? '<div class="banner" role="alert">' + esc(m.banner) + '</div>' : '') +
         inputs +
-        '</div><div class="modal-foot"><button type="button" class="btn" data-action="close-modal" data-testid="btn-cancel">Cancel</button><button class="btn primary" data-testid="adm-btn-save-record">Save record</button></div></form>'
+        '</div><div class="modal-foot"><button type="button" class="btn" data-action="close-modal" data-testid="btn-cancel">Cancel</button><button class="btn primary" data-testid="adm-btn-save-record"' +
+        (m.saving ? ' disabled>Saving…' : '>Save record') +
+        '</button></div></form>'
       );
     }
     return '';
@@ -11579,6 +11722,7 @@ Email,Email,Lowercase and validate format`,
         ui.adm.table = 'companies';
         ui.adm.page = 0;
         ui.adm.dq = '';
+        erpHistory();
         render();
         break;
       case 'adm-company-back':
@@ -11595,12 +11739,14 @@ Email,Email,Lowercase and validate format`,
         }
         ui.adm.page = 0;
         ui.adm.dq = '';
+        erpHistory();
         render();
         break;
       case 'adm-company-table':
         ui.adm.table = val;
         ui.adm.page = 0;
         ui.adm.dq = '';
+        erpHistory();
         render();
         break;
       case 'adm-global-table':
@@ -11609,6 +11755,7 @@ Email,Email,Lowercase and validate format`,
         ui.adm.table = val;
         ui.adm.page = 0;
         ui.adm.dq = '';
+        erpHistory();
         render();
         break;
       case 'adm-add-record':
@@ -11663,6 +11810,20 @@ Email,Email,Lowercase and validate format`,
       case 'adm-page':
         ui.adm.page = Math.max(0, ui.adm.page + +val);
         render();
+        break;
+      case 'adm-erp-retry':
+        el.disabled = true;
+        loadSnapshot()
+          .then(() => {
+            render();
+            toast('ERP data refreshed');
+          })
+          .catch((err) => {
+            erpRefreshError = (err && err.message) || 'unknown error';
+            if (!DB) dbError = erpRefreshError;
+            render();
+            toast('Couldn’t load the ERP data: ' + erpRefreshError, 'error');
+          });
         break;
       case 'adm-try-chat':
         ui.mode = 'ask';
@@ -11891,7 +12052,7 @@ Email,Email,Lowercase and validate format`,
   state.users = [];
   state.audit = [];
   // Errors from the last admin data load ('' = loaded), and when it ran.
-  var adminLoad = { users: '', audit: '', at: 0 };
+  var adminLoad = { users: '', audit: '', at: 0, auditTotal: 0 };
 
   // Keep server-owned data when "Reset demo data" rebuilds the local workspace.
   function freshState() {
@@ -12094,6 +12255,7 @@ Email,Email,Lowercase and validate format`,
       } catch (e) {}
     DB = d;
     dbError = '';
+    erpRefreshError = '';
   }
   // Users and the audit log load separately, so one failing doesn't blank the other. The dashboard
   // shows these messages instead of zeros.
@@ -12106,6 +12268,8 @@ Email,Email,Lowercase and validate format`,
     } else adminLoad.users = u.reason.message;
     if (a.status === 'fulfilled') {
       state.audit = a.value.audit;
+      // The server sends the latest events only; `total` is how many the log holds.
+      adminLoad.auditTotal = Math.max(Number(a.value.total) || 0, state.audit.length);
       adminLoad.audit = '';
     } else adminLoad.audit = a.reason.message;
     adminLoad.at = now();
@@ -12480,6 +12644,7 @@ Email,Email,Lowercase and validate format`,
   }
   function audit(action, detail) {
     const u = me();
+    if (adminLoad.auditTotal) adminLoad.auditTotal++;
     state.audit.unshift({
       id: uid('l'),
       ts: now(),
@@ -12789,6 +12954,14 @@ Email,Email,Lowercase and validate format`,
 
       if (kind === 'x-erp-record') {
         const m = ui.modal;
+        // A double-click (or Enter while saving) must not send the record twice.
+        if (m.saving) return;
+        m.saving = true;
+        const saveButton = f.querySelector('[data-testid="adm-btn-save-record"]');
+        if (saveButton) {
+          saveButton.disabled = true;
+          saveButton.textContent = 'Saving…';
+        }
         const record = {};
         Array.from(f.elements).forEach((field) => {
           if (field.name) record[field.name] = field.value;
@@ -12810,6 +12983,7 @@ Email,Email,Lowercase and validate format`,
             }
           })
           .catch((err) => {
+            m.saving = false;
             m.errors = (err.data && err.data.fields) || {};
             m.banner = err.message;
             renderModal();
@@ -13000,12 +13174,38 @@ Email,Email,Lowercase and validate format`,
       // Sign-in has just loaded everything; don't fetch it a second time on the way to the dashboard.
       const fresh = now() - adminLoad.at < 5000 && !adminLoad.users && !adminLoad.audit;
       const jobs = fresh ? [] : [refreshAdminData()];
-      if (location.hash === '#admin-database') jobs.push(loadSnapshot().catch(() => {}));
+      if (location.hash === '#admin-database')
+        jobs.push(
+          loadSnapshot().catch((err) => {
+            erpRefreshError = (err && err.message) || 'unknown error';
+            if (!DB) dbError = erpRefreshError;
+          }),
+        );
       if (jobs.length)
         Promise.all(jobs).then(() => {
           if (route.name === 'admin') render();
         });
     }
+  });
+  // ERP Data views (card grid, a collection, a company) each get a browser history entry, so the
+  // browser's Back button returns to the previous view instead of leaving ERP Data.
+  function erpView() {
+    const A = ui.adm;
+    return { table: A.table, company: A.company || null, allCompanies: !!A.allCompanies };
+  }
+  function erpHistory() {
+    if (location.hash === '#admin-database') history.pushState({ erp: erpView() }, '', '#admin-database');
+  }
+  window.addEventListener('popstate', (e) => {
+    if (location.hash !== '#admin-database') return;
+    const v = (e.state && e.state.erp) || { table: 'companies', company: null, allCompanies: false };
+    Object.assign(ui.adm, v, { page: 0, dq: '' });
+    if (route.name === 'admin') render();
+  });
+  // Arriving on ERP Data from another page: remember the view shown, for Back and Forward.
+  window.addEventListener('hashchange', () => {
+    if (location.hash === '#admin-database' && !(history.state && history.state.erp))
+      history.replaceState({ erp: erpView() }, '', '#admin-database');
   });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && session && session.token && SQL && !ui.gen) {
